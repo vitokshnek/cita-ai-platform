@@ -11,12 +11,12 @@ const DEFAULT_API_URL = "https://cita-ai-platform.vercel.app";
 const DEFAULT_BUSINESS_ID = "c2765808-2911-4615-a6d9-85e8db1401d8";
 const REQUEST_TIMEOUT_MS = 45000;
 
-function getApiBaseUrl(): string {
+export function getApiBaseUrl(): string {
   const raw = process.env.EXPO_PUBLIC_API_URL?.trim() || DEFAULT_API_URL;
   return raw.replace(/\/+$/, "");
 }
 
-function getBusinessId(): string {
+export function getBusinessId(): string {
   return process.env.EXPO_PUBLIC_BUSINESS_ID?.trim() || DEFAULT_BUSINESS_ID;
 }
 

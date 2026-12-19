@@ -1,0 +1,241 @@
+import { getApiBaseUrl, getBusinessId } from "./chatApi";
+
+export interface AdminAppointment {
+  id: string;
+  customerName: string;
+  customerPhone: string | null;
+  notes: string | null;
+  status: string;
+  serviceName: string;
+  durationMinutes: number | null;
+  date: string;
+  startTime: string;
+  endTime: string;
+}
+
+export interface AdminAppointmentsResult {
+  businessName: string;
+  timeZone: string;
+  appointments: AdminAppointment[];
+}
+
+export interface KnowledgeChunk {
+  id: string;
+  content: string;
+  created_at: string;
+}
+
+export class AdminUnauthorizedError extends Error {
+  constructor(message = "Sesión expirada. Inicia sesión de nuevo.") {
+    super(message);
+    this.name = "AdminUnauthorizedError";
+  }
+}
+
+const DEFAULT_TIMEOUT_MS = 25000;
+const EMBEDDING_TIMEOUT_MS = 45000;
+
+let adminSessionToken: string | null = null;
+
+export function hasAdminToken(): boolean {
+  return Boolean(adminSessionToken);
+}
+
+export function clearAdminToken(): void {
+  adminSessionToken = null;
+}
+
+async function requestJson<T>(
+  path: string,
+  options: {
+    method?: "GET" | "POST" | "PATCH" | "DELETE";
+    body?: Record<string, unknown>;
+    requireAuth?: boolean;
+    timeoutMs?: number;
+  } = {},
+): Promise<T> {
+  const {
+    method = "GET",
+    body,
+    requireAuth = true,
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+  } = options;
+
+  if (requireAuth && !adminSessionToken) {
+    throw new AdminUnauthorizedError();
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+  };
+
+  if (body) {
+    headers["Content-Type"] = "application/json";
+  }
+
+  if (adminSessionToken) {
+    headers.Authorization = `Bearer ${adminSessionToken}`;
+  }
+
+  try {
+    const response = await fetch(`${getApiBaseUrl()}${path}`, {
+      method,
+      headers,
+      body: body ? JSON.stringify(body) : undefined,
+      signal: controller.signal,
+    });
+
+    const rawText = await response.text();
+    let parsed: Record<string, unknown> | null = null;
+
+    if (rawText.trim()) {
+      try {
+        parsed = JSON.parse(rawText) as Record<string, unknown>;
+      } catch {
+        parsed = null;
+      }
+    }
+
+    const serverError =
+      typeof parsed?.error === "string" && parsed.error.trim()
+        ? parsed.error.trim()
+        : null;
+
+    if (response.status === 401 && requireAuth) {
+      adminSessionToken = null;
+      throw new AdminUnauthorizedError(
+        serverError ?? "Sesión expirada. Inicia sesión de nuevo.",
+      );
+    }
+
+    if (!response.ok) {
+      throw new Error(serverError ?? `Error del servidor (${response.status}).`);
+    }
+
+    return (parsed ?? {}) as T;
+  } catch (error) {
+    if (error instanceof AdminUnauthorizedError) {
+      throw error;
+    }
+    if (error instanceof Error && error.name === "AbortError") {
+      throw new Error("La solicitud tardó demasiado. Inténtalo de nuevo.");
+    }
+    if (error instanceof Error) {
+      throw error;
+    }
+    throw new Error("Error de conexión con el servidor.");
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function loginAdmin(password: string): Promise<void> {
+  const data = await requestJson<{
+    ok?: boolean;
+    authenticated?: boolean;
+    token?: string;
+  }>("/api/admin/auth", {
+    method: "POST",
+    body: { password, includeToken: true },
+    requireAuth: false,
+  });
+
+  if (!data.token) {
+    throw new Error(
+      "El servidor no devolvió token de sesión. Despliega la actualización del backend en Vercel.",
+    );
+  }
+
+  adminSessionToken = data.token;
+}
+
+export async function logoutAdmin(): Promise<void> {
+  const previousToken = adminSessionToken;
+  adminSessionToken = null;
+
+  if (!previousToken) return;
+
+  try {
+    await fetch(`${getApiBaseUrl()}/api/admin/auth`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${previousToken}` },
+    });
+  } catch {
+    // Local session is already cleared
+  }
+}
+
+export async function fetchAdminAppointments(): Promise<AdminAppointmentsResult> {
+  const businessId = encodeURIComponent(getBusinessId());
+  const data = await requestJson<{
+    ok: boolean;
+    businessName?: string;
+    timeZone?: string;
+    appointments?: AdminAppointment[];
+  }>(`/api/appointments?businessId=${businessId}`);
+
+  return {
+    businessName: data.businessName ?? "Clínica Dental",
+    timeZone: data.timeZone ?? "Europe/Madrid",
+    appointments: data.appointments ?? [],
+  };
+}
+
+export async function cancelAdminAppointment(
+  appointmentId: string,
+): Promise<void> {
+  await requestJson<{ ok: boolean }>("/api/appointments", {
+    method: "PATCH",
+    body: {
+      businessId: getBusinessId(),
+      appointmentId,
+      status: "cancelled",
+    },
+  });
+}
+
+export async function fetchKnowledgeChunks(): Promise<KnowledgeChunk[]> {
+  const businessId = encodeURIComponent(getBusinessId());
+  const data = await requestJson<{
+    ok: boolean;
+    chunks?: KnowledgeChunk[];
+  }>(`/api/knowledge?businessId=${businessId}`);
+
+  return data.chunks ?? [];
+}
+
+export async function addKnowledgeChunk(
+  content: string,
+): Promise<KnowledgeChunk> {
+  const data = await requestJson<{
+    ok: boolean;
+    chunk?: KnowledgeChunk;
+  }>("/api/knowledge", {
+    method: "POST",
+    body: {
+      businessId: getBusinessId(),
+      content: content.trim(),
+    },
+    timeoutMs: EMBEDDING_TIMEOUT_MS,
+  });
+
+  if (!data.chunk) {
+    throw new Error("No se recibió el bloque guardado desde el servidor.");
+  }
+
+  return data.chunk;
+}
+
+export async function deleteKnowledgeChunk(chunkId: string): Promise<void> {
+  const businessId = encodeURIComponent(getBusinessId());
+  const id = encodeURIComponent(chunkId);
+  await requestJson<{ ok: boolean }>(
+    `/api/knowledge?businessId=${businessId}&id=${id}`,
+    {
+      method: "DELETE",
+    },
+  );
+}

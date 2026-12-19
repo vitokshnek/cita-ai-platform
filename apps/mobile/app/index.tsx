@@ -1,3 +1,4 @@
+import { useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { useRef, useState } from "react";
 import {
@@ -31,6 +32,7 @@ function createMessageId(): string {
 }
 
 export default function HomeScreen() {
+  const router = useRouter();
   const [messages, setMessages] = useState<ChatMessage[]>([WELCOME_MESSAGE]);
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
@@ -92,19 +94,27 @@ export default function HomeScreen() {
         keyboardVerticalOffset={Platform.OS === "ios" ? 0 : 20}
       >
         <View className="flex-row items-center justify-between border-b border-slate-200 bg-white px-4 py-3">
-          <View className="flex-1 pr-3">
+          <View className="flex-1 pr-2">
             <Text className="text-base font-semibold text-slate-900">
               {"Cl\u00ednica Dental Vel\u00e1zquez"}
             </Text>
             <Text className="text-xs text-slate-500">Asistente virtual 24/7</Text>
           </View>
-          <Pressable
-            onPress={handleReset}
-            disabled={isLoading}
-            className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5"
-          >
-            <Text className="text-xs font-medium text-slate-700">Nueva charla</Text>
-          </Pressable>
+          <View className="flex-row items-center gap-2">
+            <Pressable
+              onPress={() => router.push("/admin")}
+              className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5"
+            >
+              <Text className="text-xs font-medium text-slate-700">Admin</Text>
+            </Pressable>
+            <Pressable
+              onPress={handleReset}
+              disabled={isLoading}
+              className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5"
+            >
+              <Text className="text-xs font-medium text-slate-700">Nueva charla</Text>
+            </Pressable>
+          </View>
         </View>
 
         <FlatList

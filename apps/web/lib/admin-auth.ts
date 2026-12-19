@@ -49,6 +49,15 @@ function readCookieFromHeader(
   return undefined;
 }
 
+function readBearerTokenFromHeader(
+  authorizationHeader: string | null,
+): string | undefined {
+  if (!authorizationHeader) return undefined;
+  const match = authorizationHeader.match(/^Bearer\s+(.+)$/i);
+  const token = match?.[1]?.trim();
+  return token ? token : undefined;
+}
+
 export function isAdminConfigured(): boolean {
   return getConfiguredPassword() !== null;
 }
@@ -95,11 +104,18 @@ export function isValidAdminToken(token: string | undefined): boolean {
 }
 
 export function isAdminAuthenticated(request: Request): boolean {
-  const token = readCookieFromHeader(
+  const cookieToken = readCookieFromHeader(
     request.headers.get("cookie"),
     ADMIN_COOKIE_NAME,
   );
-  return isValidAdminToken(token);
+  if (isValidAdminToken(cookieToken)) {
+    return true;
+  }
+
+  const bearerToken = readBearerTokenFromHeader(
+    request.headers.get("authorization"),
+  );
+  return isValidAdminToken(bearerToken);
 }
 
 export function getAdminCookieOptions() {

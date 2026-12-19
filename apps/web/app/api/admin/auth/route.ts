@@ -13,6 +13,7 @@ export const runtime = "nodejs";
 
 const loginSchema = z.object({
   password: z.string().min(1),
+  includeToken: z.boolean().optional(),
 });
 
 export async function GET(request: Request) {
@@ -53,7 +54,11 @@ export async function POST(request: Request) {
   }
 
   const token = createAdminSessionToken();
-  const response = NextResponse.json({ ok: true, authenticated: true });
+  const payload = parsed.data.includeToken
+    ? { ok: true, authenticated: true, token }
+    : { ok: true, authenticated: true };
+
+  const response = NextResponse.json(payload);
   response.cookies.set(ADMIN_COOKIE_NAME, token, getAdminCookieOptions());
   return response;
 }
