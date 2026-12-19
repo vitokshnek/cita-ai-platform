@@ -1,0 +1,280 @@
+import { z } from "zod";
+
+export const appointmentStatusSchema = z.enum([
+  "pending",
+  "confirmed",
+  "cancelled",
+]);
+
+export type AppointmentStatus = z.infer<typeof appointmentStatusSchema>;
+
+export const messageRoleSchema = z.enum(["user", "assistant", "system"]);
+
+export type MessageRole = z.infer<typeof messageRoleSchema>;
+
+const uuidSchema = z.string().uuid();
+
+const timeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+
+export const isoDateSchema = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/)
+  .refine((value) => {
+    const [year, month, day] = value.split("-").map(Number);
+    const date = new Date(Date.UTC(year, month - 1, day));
+    return (
+      date.getUTCFullYear() === year &&
+      date.getUTCMonth() === month - 1 &&
+      date.getUTCDate() === day
+    );
+  }, "Fecha inexistente");
+
+export const dayScheduleSchema = z
+  .object({
+    closed: z.boolean().optional(),
+    open: timeSchema.optional(),
+    close: timeSchema.optional(),
+  })
+  .strict();
+
+export const workingHoursSchema = z
+  .object({
+    monday: dayScheduleSchema.optional(),
+    tuesday: dayScheduleSchema.optional(),
+    wednesday: dayScheduleSchema.optional(),
+    thursday: dayScheduleSchema.optional(),
+    friday: dayScheduleSchema.optional(),
+    saturday: dayScheduleSchema.optional(),
+    sunday: dayScheduleSchema.optional(),
+  })
+  .strict();
+
+export type WorkingHours = z.infer<typeof workingHoursSchema>;
+
+export const messageSchema = z
+  .object({
+    id: uuidSchema,
+    businessId: uuidSchema,
+    role: messageRoleSchema,
+    content: z.string().min(1),
+    createdAt: z.string().datetime({ offset: true }),
+  })
+  .strict();
+
+export type Message = z.infer<typeof messageSchema>;
+
+export const appointmentSchema = z
+  .object({
+    id: uuidSchema,
+    businessId: uuidSchema,
+    serviceId: uuidSchema,
+    customerName: z.string().trim().min(2).max(120),
+    customerPhone: z.string().trim().min(5).max(30).nullable(),
+    startsAt: z.string().datetime({ offset: true }),
+    endsAt: z.string().datetime({ offset: true }),
+    status: appointmentStatusSchema,
+    notes: z.string().trim().max(500).nullable(),
+    createdAt: z.string().datetime({ offset: true }),
+  })
+  .strict();
+
+export type Appointment = z.infer<typeof appointmentSchema>;
+
+export const searchBusinessInfoSchema = z
+  .object({
+    businessId: uuidSchema.describe("UUID del negocio de esta conversación."),
+    query: z
+      .string()
+      .trim()
+      .min(2)
+      .max(500)
+      .describe("Pregunta o términos a buscar en la base de conocimiento."),
+  })
+  .strict();
+
+export type SearchBusinessInfoInput = z.infer<typeof searchBusinessInfoSchema>;
+
+export const availabilityQuerySchema = z
+  .object({
+    businessId: uuidSchema.describe("UUID del negocio de esta conversación."),
+    serviceId: uuidSchema.describe("UUID del servicio que el cliente quiere reservar."),
+    date: isoDateSchema.describe("Día local del negocio, en formato YYYY-MM-DD."),
+  })
+  .strict();
+
+export type AvailabilityQuery = z.infer<typeof availabilityQuerySchema>;
+
+export const createAppointmentInputSchema = z
+  .object({
+    businessId: uuidSchema.describe("UUID del negocio de esta conversación."),
+    serviceId: uuidSchema.describe("UUID del servicio confirmado por el cliente."),
+    startsAt: z
+      .string()
+      .datetime({ offset: true })
+      .describe("startsAt exacto de un hueco devuelto por check_availability."),
+    customerName: z
+      .string()
+      .trim()
+      .min(2)
+      .max(120)
+      .describe("Nombre de la persona que reserva."),
+    customerPhone: z
+      .string()
+      .trim()
+      .min(5)
+      .max(30)
+      .optional()
+      .describe("Teléfono de contacto, si el cliente lo ha dado."),
+    notes: z.string().trim().max(500).optional().describe("Nota breve opcional."),
+  })
+  .strict();
+
+export type CreateAppointmentInput = z.infer<typeof createAppointmentInputSchema>;
+
+export const knowledgeInputSchema = z
+  .object({
+    businessId: uuidSchema,
+    content: z.string().trim().min(1).max(8000),
+  })
+  .strict();
+
+export type KnowledgeInput = z.infer<typeof knowledgeInputSchema>;
+
+export type Json =
+  | string
+  | number
+  | boolean
+  | null
+  | { [key: string]: Json | undefined }
+  | Json[];
+
+export type Database = {
+  public: {
+    Tables: {
+      businesses: {
+        Row: {
+          id: string;
+          name: string;
+          timezone: string;
+          working_hours: Json;
+        };
+        Insert: {
+          id?: string;
+          name: string;
+          timezone?: string;
+          working_hours?: Json;
+        };
+        Update: {
+          id?: string;
+          name?: string;
+          timezone?: string;
+          working_hours?: Json;
+        };
+        Relationships: [];
+      };
+      services: {
+        Row: {
+          id: string;
+          business_id: string;
+          name: string;
+          duration_minutes: number;
+        };
+        Insert: {
+          id?: string;
+          business_id: string;
+          name: string;
+          duration_minutes?: number;
+        };
+        Update: {
+          id?: string;
+          business_id?: string;
+          name?: string;
+          duration_minutes?: number;
+        };
+        Relationships: [];
+      };
+      appointments: {
+        Row: {
+          id: string;
+          business_id: string;
+          service_id: string;
+          customer_name: string;
+          customer_phone: string | null;
+          starts_at: string;
+          ends_at: string;
+          status: AppointmentStatus;
+          notes: string | null;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          business_id: string;
+          service_id: string;
+          customer_name: string;
+          customer_phone?: string | null;
+          starts_at: string;
+          ends_at: string;
+          status?: AppointmentStatus;
+          notes?: string | null;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          business_id?: string;
+          service_id?: string;
+          customer_name?: string;
+          customer_phone?: string | null;
+          starts_at?: string;
+          ends_at?: string;
+          status?: AppointmentStatus;
+          notes?: string | null;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
+      knowledge_chunks: {
+        Row: {
+          id: string;
+          business_id: string;
+          content: string;
+          embedding: string | null;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          business_id: string;
+          content: string;
+          embedding?: number[] | string | null;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          business_id?: string;
+          content?: string;
+          embedding?: number[] | string | null;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
+    };
+    Views: Record<string, never>;
+    Functions: {
+      match_knowledge: {
+        Args: {
+          query_embedding: number[];
+          match_threshold: number;
+          match_count: number;
+          p_business_id: string;
+        };
+        Returns: {
+          id: string;
+          business_id: string;
+          content: string;
+          similarity: number;
+        }[];
+      };
+    };
+    Enums: Record<string, never>;
+    CompositeTypes: Record<string, never>;
+  };
+};

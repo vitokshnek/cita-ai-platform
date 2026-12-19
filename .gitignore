@@ -1,0 +1,15 @@
+node_modules
+.next
+.expo
+dist
+coverage
+.turbo
+*.tsbuildinfo
+.env
+.env.local
+.env.*.local
+npm-debug.log*
+pnpm-debug.log*
+.DS_Store
+.vercel
+.env*

@@ -1,0 +1,14 @@
+{
+  "name": "cita-ai-platform",
+  "private": true,
+  "packageManager": "npm@11.20.0",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev:web": "npm run dev -w @cita/web",
+    "dev:mobile": "npm run start -w @cita/mobile",
+    "typecheck": "npm run typecheck --workspaces --if-present"
+  }
+}

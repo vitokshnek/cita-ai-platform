@@ -1,0 +1,199 @@
+import { StatusBar } from "expo-status-bar";
+import { useRef, useState } from "react";
+import {
+  ActivityIndicator,
+  FlatList,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
+import { sendChatMessage, type ChatMessage } from "../lib/chatApi";
+
+const WELCOME_MESSAGE: ChatMessage = {
+  id: "welcome",
+  role: "assistant",
+  text: "Hola, soy el asistente de Cl\u00ednica Dental Vel\u00e1zquez. Puedo responder tus dudas sobre servicios, precios y horarios, o ayudarte a reservar, cambiar o cancelar una cita.",
+  isGreeting: true,
+};
+
+const QUICK_PROMPTS = [
+  "\u00bfQu\u00e9 servicios y precios ten\u00e9is?",
+  "Quiero pedir una cita",
+  "Quiero cambiar o cancelar mi cita",
+];
+
+function createMessageId(): string {
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export default function HomeScreen() {
+  const [messages, setMessages] = useState<ChatMessage[]>([WELCOME_MESSAGE]);
+  const [input, setInput] = useState("");
+  const [isLoading, setIsLoading] = useState(false);
+  const [errorText, setErrorText] = useState<string | null>(null);
+  const listRef = useRef<FlatList<ChatMessage>>(null);
+
+  const handleReset = () => {
+    if (isLoading) return;
+    setMessages([WELCOME_MESSAGE]);
+    setInput("");
+    setErrorText(null);
+  };
+
+  const handleSend = async (presetText?: string) => {
+    const text = (presetText ?? input).trim();
+    if (!text || isLoading) return;
+
+    const userMessage: ChatMessage = {
+      id: createMessageId(),
+      role: "user",
+      text,
+    };
+
+    const nextHistory = [...messages, userMessage];
+    setMessages(nextHistory);
+    setInput("");
+    setErrorText(null);
+    setIsLoading(true);
+
+    try {
+      const reply = await sendChatMessage(nextHistory);
+      const assistantMessage: ChatMessage = {
+        id: createMessageId(),
+        role: "assistant",
+        text: reply,
+      };
+      setMessages((prev) => [...prev, assistantMessage]);
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : "Error de conexi\u00f3n con el servidor.";
+      setErrorText(message);
+      setMessages(messages);
+      setInput(text);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const canSend = input.trim().length > 0 && !isLoading;
+
+  return (
+    <SafeAreaView style={{ flex: 1, backgroundColor: "#f8fafc" }}>
+      <StatusBar style="dark" />
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
+        keyboardVerticalOffset={Platform.OS === "ios" ? 0 : 20}
+      >
+        <View className="flex-row items-center justify-between border-b border-slate-200 bg-white px-4 py-3">
+          <View className="flex-1 pr-3">
+            <Text className="text-base font-semibold text-slate-900">
+              {"Cl\u00ednica Dental Vel\u00e1zquez"}
+            </Text>
+            <Text className="text-xs text-slate-500">Asistente virtual 24/7</Text>
+          </View>
+          <Pressable
+            onPress={handleReset}
+            disabled={isLoading}
+            className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5"
+          >
+            <Text className="text-xs font-medium text-slate-700">Nueva charla</Text>
+          </Pressable>
+        </View>
+
+        <FlatList
+          ref={listRef}
+          data={messages}
+          keyExtractor={(item) => item.id}
+          contentContainerStyle={{ padding: 16, paddingBottom: 24, gap: 12 }}
+          onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: true })}
+          renderItem={({ item }) => {
+            const isUser = item.role === "user";
+            return (
+              <View className={isUser ? "items-end" : "items-start"}>
+                <View
+                  className={
+                    isUser
+                      ? "max-w-[85%] rounded-2xl rounded-br-sm bg-slate-900 px-4 py-3"
+                      : "max-w-[85%] rounded-2xl rounded-bl-sm border border-slate-200 bg-white px-4 py-3"
+                  }
+                >
+                  <Text
+                    className={
+                      isUser
+                        ? "text-sm leading-5 text-white"
+                        : "text-sm leading-5 text-slate-800"
+                    }
+                  >
+                    {item.text}
+                  </Text>
+                </View>
+              </View>
+            );
+          }}
+          ListFooterComponent={
+            <View className="mt-2 gap-3">
+              {messages.length === 1 && !isLoading ? (
+                <View className="flex-row flex-wrap gap-2">
+                  {QUICK_PROMPTS.map((prompt) => (
+                    <Pressable
+                      key={prompt}
+                      onPress={() => handleSend(prompt)}
+                      className="rounded-full border border-slate-300 bg-white px-3 py-2"
+                    >
+                      <Text className="text-xs font-medium text-slate-700">{prompt}</Text>
+                    </Pressable>
+                  ))}
+                </View>
+              ) : null}
+
+              {isLoading ? (
+                <View className="items-start">
+                  <View className="flex-row items-center gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-3">
+                    <ActivityIndicator size="small" color="#0f172a" />
+                    <Text className="text-sm text-slate-500">Escribiendo...</Text>
+                  </View>
+                </View>
+              ) : null}
+            </View>
+          }
+        />
+
+        {errorText ? (
+          <View className="border-t border-red-200 bg-red-50 px-4 py-2">
+            <Text className="text-xs text-red-700">{errorText}</Text>
+          </View>
+        ) : null}
+
+        <View className="flex-row items-end gap-2 border-t border-slate-200 bg-white px-3 py-2.5">
+          <TextInput
+            value={input}
+            onChangeText={setInput}
+            placeholder="Escribe tu mensaje..."
+            placeholderTextColor="#94a3b8"
+            multiline
+            editable={!isLoading}
+            className="max-h-28 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900"
+          />
+          <Pressable
+            onPress={() => handleSend()}
+            disabled={!canSend}
+            className={
+              canSend
+                ? "rounded-xl bg-slate-900 px-4 py-2.5"
+                : "rounded-xl bg-slate-300 px-4 py-2.5"
+            }
+          >
+            <Text className="text-sm font-semibold text-white">Enviar</Text>
+          </Pressable>
+        </View>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
+  );
+}
