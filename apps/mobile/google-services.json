@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "990557554908",
+    "project_id": "cita-ai-platform",
+    "storage_bucket": "cita-ai-platform.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:990557554908:android:59ee7393d46babeaac0c19",
+        "android_client_info": {
+          "package_name": "com.vitokshnek.cita"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAkDcIJ9l5Osuw5OiqCuepjLi7i7SSLNW4"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

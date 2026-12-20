@@ -1,5 +1,6 @@
 import * as SecureStore from "expo-secure-store";
 import { getApiBaseUrl, getBusinessId } from "./chatApi";
+import type { PushPlatform } from "./pushNotifications";
 
 export interface AdminAppointment {
   id: string;
@@ -36,8 +37,10 @@ export class AdminUnauthorizedError extends Error {
 const DEFAULT_TIMEOUT_MS = 25000;
 const EMBEDDING_TIMEOUT_MS = 45000;
 const ADMIN_TOKEN_STORAGE_KEY = "cita_admin_session_token_v1";
+const PUSH_TOKEN_STORAGE_KEY = "cita_admin_push_token_v1";
 
 let adminSessionToken: string | null = null;
+let registeredPushToken: string | null = null;
 
 function isTokenLocallyValid(token: string | null | undefined): boolean {
   if (!token) return false;
@@ -68,6 +71,33 @@ async function deleteStoredToken(): Promise<void> {
     await SecureStore.deleteItemAsync(ADMIN_TOKEN_STORAGE_KEY);
   } catch {
     // Ignore cleanup errors
+  }
+}
+
+async function saveStoredPushToken(token: string): Promise<void> {
+  registeredPushToken = token;
+  try {
+    await SecureStore.setItemAsync(PUSH_TOKEN_STORAGE_KEY, token);
+  } catch {
+  }
+}
+
+async function readStoredPushToken(): Promise<string | null> {
+  if (registeredPushToken) return registeredPushToken;
+  try {
+    const stored = await SecureStore.getItemAsync(PUSH_TOKEN_STORAGE_KEY);
+    registeredPushToken = stored;
+    return stored;
+  } catch {
+    return null;
+  }
+}
+
+async function deleteStoredPushToken(): Promise<void> {
+  registeredPushToken = null;
+  try {
+    await SecureStore.deleteItemAsync(PUSH_TOKEN_STORAGE_KEY);
+  } catch {
   }
 }
 
@@ -215,6 +245,21 @@ async function requestJson<T>(
   }
 }
 
+export async function registerAdminPushToken(
+  expoPushToken: string,
+  platform: PushPlatform,
+): Promise<void> {
+  await requestJson<{ ok: boolean }>("/api/push-tokens", {
+    method: "POST",
+    body: {
+      businessId: getBusinessId(),
+      expoPushToken,
+      platform,
+    },
+  });
+  await saveStoredPushToken(expoPushToken);
+}
+
 export async function loginAdmin(password: string): Promise<void> {
   const data = await requestJson<{
     ok?: boolean;
@@ -238,6 +283,28 @@ export async function loginAdmin(password: string): Promise<void> {
 
 export async function logoutAdmin(): Promise<void> {
   const previousToken = adminSessionToken;
+  const storedPushToken = await readStoredPushToken();
+
+  if (previousToken && storedPushToken) {
+    try {
+      const businessId = encodeURIComponent(getBusinessId());
+      const expoPushToken = encodeURIComponent(storedPushToken);
+      await fetch(
+        getApiBaseUrl() +
+          "/api/push-tokens?businessId=" +
+          businessId +
+          "&expoPushToken=" +
+          expoPushToken,
+        {
+          method: "DELETE",
+          headers: { Authorization: "Bearer " + previousToken },
+        },
+      );
+    } catch {
+    }
+  }
+
+  await deleteStoredPushToken();
   await clearAdminToken();
 
   if (!previousToken) return;

@@ -1,0 +1,31 @@
+{
+  "cli": {
+    "version": ">= 15.0.0",
+    "appVersionSource": "local"
+  },
+  "build": {
+    "development": {
+      "developmentClient": true,
+      "distribution": "internal",
+      "channel": "development"
+    },
+    "preview": {
+      "distribution": "internal",
+      "channel": "preview",
+      "android": {
+        "buildType": "apk"
+      },
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://cita-ai-platform.vercel.app",
+        "EXPO_PUBLIC_BUSINESS_ID": "c2765808-2911-4615-a6d9-85e8db1401d8"
+      }
+    },
+    "production": {
+      "channel": "production",
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://cita-ai-platform.vercel.app",
+        "EXPO_PUBLIC_BUSINESS_ID": "c2765808-2911-4615-a6d9-85e8db1401d8"
+      }
+    }
+  }
+}

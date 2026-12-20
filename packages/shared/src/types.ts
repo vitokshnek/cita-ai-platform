@@ -140,6 +140,19 @@ export const knowledgeInputSchema = z
 
 export type KnowledgeInput = z.infer<typeof knowledgeInputSchema>;
 
+export const pushTokenInputSchema = z
+  .object({
+    businessId: uuidSchema,
+    expoPushToken: z
+      .string()
+      .trim()
+      .regex(/^(ExponentPushToken|ExpoPushToken)\[[^\]]+\]$/),
+    platform: z.enum(["android", "ios", "web"]).optional(),
+  })
+  .strict();
+
+export type PushTokenInput = z.infer<typeof pushTokenInputSchema>;
+
 export type Json =
   | string
   | number
@@ -253,6 +266,33 @@ export type Database = {
           content?: string;
           embedding?: number[] | string | null;
           created_at?: string;
+        };
+        Relationships: [];
+      };
+      admin_push_tokens: {
+        Row: {
+          id: string;
+          business_id: string;
+          expo_push_token: string;
+          platform: string;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          business_id: string;
+          expo_push_token: string;
+          platform?: string;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          business_id?: string;
+          expo_push_token?: string;
+          platform?: string;
+          created_at?: string;
+          updated_at?: string;
         };
         Relationships: [];
       };

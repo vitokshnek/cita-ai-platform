@@ -20,6 +20,7 @@ import {
   type AvailableSlot,
 } from "@/lib/availability";
 import { embedText } from "@/lib/embeddings";
+import { sendAdminPushNotification } from "@/lib/push";
 import { createAdminClient } from "@/lib/supabase";
 
 export const runtime = "nodejs";
@@ -601,6 +602,19 @@ export async function POST(request: Request) {
               return { ok: false as const, message: "No he podido crear la cita." };
             }
 
+            const createdServiceName =
+              promptContext.servicesById[validated.data.serviceId] ?? "Cita";
+            await sendAdminPushNotification(supabase, {
+              businessId,
+              title: "Nueva cita confirmada",
+              body: [data.customer_name, createdServiceName, date + " " + slot.label].join(" · "),
+              data: {
+                type: "appointment_created",
+                appointmentId: data.id,
+                screen: "/admin",
+              },
+            });
+
             return {
               ok: true as const,
               appointment: {
@@ -746,6 +760,19 @@ export async function POST(request: Request) {
               console.error("[/api/chat] cancel_appointment update error:", updateError);
               return { ok: false as const, message: "No he podido cancelar la cita." };
             }
+
+            const cancelledServiceName =
+              promptContext.servicesById[updated.service_id] ?? "Cita";
+            await sendAdminPushNotification(supabase, {
+              businessId,
+              title: "Cita cancelada por cliente",
+              body: [updated.customer_name, cancelledServiceName, date + " " + normalizedTime].join(" · "),
+              data: {
+                type: "appointment_cancelled",
+                appointmentId: updated.id,
+                screen: "/admin",
+              },
+            });
 
             return {
               ok: true as const,
@@ -917,6 +944,23 @@ export async function POST(request: Request) {
               console.error("[/api/chat] reschedule_appointment update error:", updateError);
               return { ok: false as const, message: "No he podido reprogramar la cita." };
             }
+
+            const rescheduledServiceName =
+              promptContext.servicesById[updated.service_id] ?? "Cita";
+            await sendAdminPushNotification(supabase, {
+              businessId,
+              title: "Cita reprogramada",
+              body: [
+                updated.customer_name,
+                rescheduledServiceName,
+                currentDate + " " + normalizedCurrentTime + " → " + newDate + " " + slot.label,
+              ].join(" · "),
+              data: {
+                type: "appointment_rescheduled",
+                appointmentId: updated.id,
+                screen: "/admin",
+              },
+            });
 
             return {
               ok: true as const,

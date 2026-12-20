@@ -1,4 +1,5 @@
-import { useRouter } from "expo-router";
+import * as Notifications from "expo-notifications";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
@@ -25,10 +26,15 @@ import {
   hasAdminToken,
   loginAdmin,
   logoutAdmin,
+  registerAdminPushToken,
   restoreAdminSession,
   type AdminAppointment,
   type KnowledgeChunk,
 } from "../lib/adminApi";
+import {
+  getPushPlatform,
+  requestExpoPushToken,
+} from "../lib/pushNotifications";
 
 type AdminTab = "agenda" | "knowledge";
 type AgendaFilter = "all" | "today" | "upcoming" | "cancelled";
@@ -92,6 +98,7 @@ function normalizePhoneForWhatsApp(raw: string): string {
 
 export default function AdminScreen() {
   const router = useRouter();
+  const { pushEvent } = useLocalSearchParams<{ pushEvent?: string }>();
 
   const [checkingSession, setCheckingSession] = useState(!hasAdminToken());
   const [authenticated, setAuthenticated] = useState(hasAdminToken());
@@ -188,6 +195,35 @@ export default function AdminScreen() {
       void loadAdminData(false);
     }
   }, [authenticated, loadAdminData]);
+
+  useEffect(() => {
+    if (!authenticated) return;
+
+    let active = true;
+    void (async () => {
+      const token = await requestExpoPushToken();
+      if (!active || !token) return;
+      try {
+        await registerAdminPushToken(token, getPushPlatform());
+      } catch {
+      }
+    })();
+
+    const subscription = Notifications.addNotificationReceivedListener(() => {
+      void loadAdminData(true);
+    });
+
+    return () => {
+      active = false;
+      subscription.remove();
+    };
+  }, [authenticated, loadAdminData]);
+
+  useEffect(() => {
+    if (!authenticated || !pushEvent) return;
+    setActiveTab("agenda");
+    void loadAdminData(true);
+  }, [authenticated, pushEvent, loadAdminData]);
 
   const handleLogin = async () => {
     const trimmed = password.trim();
