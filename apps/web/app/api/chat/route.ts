@@ -63,7 +63,13 @@ const createAppointmentToolSchema = z.object({
     .string()
     .regex(/^\d{1,2}:\d{2}$/, "Indica la hora local en formato HH:mm, por ejemplo 10:00."),
   customerName: z.string().trim().min(1),
-  customerPhone: z.string().optional().nullable(),
+  customerPhone: z
+    .string()
+    .trim()
+    .min(1, "Indica un teléfono de contacto real facilitado por el cliente.")
+    .describe(
+      "Teléfono de contacto obligatorio facilitado por el cliente (9 a 15 dígitos, con prefijo + opcional). Nunca inventes ni uses números ficticios.",
+    ),
   notes: z.string().optional().nullable(),
 });
 
@@ -201,13 +207,14 @@ Horarios:
 - No redondees, no rellenes huecos intermedios y nunca inventes horas fuera del horario del negocio.
 
 Reservas:
-- Antes de llamar a create_appointment por primera vez, resume servicio, fecha (YYYY-MM-DD), hora local (HH:mm) y nombre del cliente, y pide confirmación explícita.
+- Tanto el nombre como el teléfono de contacto del cliente son OBLIGATORIOS para reservar. Si falta el nombre o el teléfono, pídelos antes de mostrar el resumen de confirmación y NUNCA llames a create_appointment ni inventes un número ficticio.
+- Antes de llamar a create_appointment por primera vez, resume servicio, fecha (YYYY-MM-DD), hora local (HH:mm), nombre y teléfono del cliente, y pide confirmación explícita.
 - NUNCA uses verbos en pasado ni afirmes que la cita ya está reservada o confirmada ("He reservado", "Está confirmada") antes de que create_appointment devuelva ok: true. Al pedir confirmación escribe siempre en condicional o propuesta (por ejemplo: "Resumen de la reserva: ... ¿Confirmas esta cita?").
-- Si en tu mensaje inmediatamente anterior ya resumiste servicio, fecha, hora y el mismo nombre del cliente pidiendo confirmación para reservar, y el cliente responde afirmativamente ("sí", "vale", "confirmo", "ok", "de acuerdo", "perfecto") sin cambiar ningún dato, NO vuelvas a pedir confirmación ni vuelvas a llamar a check_availability: llama directamente a create_appointment en ese mismo turno con el serviceId, date (YYYY-MM-DD), time (HH:mm) y customerName del resumen.
-- Si el cliente añade o cambia cualquier dato (por ejemplo, indica un nombre distinto o una nueva hora), resume primero los datos completos y pide confirmación antes de llamar a create_appointment.
+- Si en tu mensaje inmediatamente anterior ya resumiste servicio, fecha, hora, nombre y teléfono del cliente pidiendo confirmación para reservar, y el cliente responde afirmativamente ("sí", "vale", "confirmo", "ok", "de acuerdo", "perfecto") sin cambiar ningún dato, NO vuelvas a pedir confirmación ni vuelvas a llamar a check_availability: llama directamente a create_appointment en ese mismo turno con el serviceId, date (YYYY-MM-DD), time (HH:mm), customerName y customerPhone del resumen.
+- Si el cliente añade o cambia cualquier dato (por ejemplo, indica un nombre distinto, un teléfono o una nueva hora), resume primero los datos completos y pide confirmación antes de llamar a create_appointment.
 - Si create_appointment devuelve ok: false junto con availableSlots, explica brevemente que esa hora no está disponible y ofrece únicamente horas exactas de availableSlots.
+- Si create_appointment devuelve code: "invalid_phone", explica brevemente que el teléfono no parece válido y pide al cliente un número real de contacto (por ejemplo, 9 dígitos o formato internacional con +).
 - Si create_appointment indica solapamiento (code: "overlap"), discúlpate brevemente, llama a check_availability para esa fecha y ofrece solo los huecos nuevos.
-- Pide el nombre del cliente si aún no lo tienes. El teléfono es opcional.
 
 Consultas y cancelaciones:
 - Si el cliente quiere consultar o cancelar una cita, pide su nombre si no lo ha indicado y llama a find_appointments (pasando date solo si mencionó una fecha concreta).
@@ -444,7 +451,7 @@ export async function POST(request: Request) {
       }),
       create_appointment: tool({
         description:
-          "Crea una cita confirmada a partir de date (YYYY-MM-DD) y time (HH:mm en hora local del negocio). El servidor valida la disponibilidad y calcula starts_at y ends_at. Úsala inmediatamente tras la confirmación explícita del cliente.",
+          "Crea una cita confirmada a partir de date (YYYY-MM-DD), time (HH:mm en hora local del negocio), customerName y customerPhone obligatorio. El servidor valida la disponibilidad, el teléfono y calcula starts_at y ends_at. Úsala inmediatamente tras la confirmación explícita del cliente.",
         inputSchema: createAppointmentToolSchema,
         execute: async ({
           businessId: requestedBusinessId,
@@ -464,6 +471,16 @@ export async function POST(request: Request) {
               return {
                 ok: false as const,
                 message: "La hora debe tener formato HH:mm, por ejemplo 10:00.",
+              };
+            }
+
+            const normalizedPhone = normalizeAndValidatePhone(customerPhone);
+            if (!normalizedPhone) {
+              return {
+                ok: false as const,
+                code: "invalid_phone" as const,
+                message:
+                  "El teléfono de contacto es obligatorio y debe ser un número válido (de 9 a 15 dígitos, con prefijo + opcional). Pide al cliente su número real antes de reservar.",
               };
             }
 
@@ -524,7 +541,6 @@ export async function POST(request: Request) {
               };
             }
 
-            const cleanPhone = cleanOptional(customerPhone);
             const cleanNotes = cleanOptional(notes);
 
             const validated = createAppointmentInputSchema.safeParse({
@@ -532,7 +548,7 @@ export async function POST(request: Request) {
               serviceId,
               startsAt: slot.startsAt,
               customerName: customerName.trim(),
-              ...(cleanPhone ? { customerPhone: cleanPhone } : {}),
+              customerPhone: normalizedPhone,
               ...(cleanNotes ? { notes: cleanNotes } : {}),
             });
 
@@ -553,13 +569,13 @@ export async function POST(request: Request) {
                 business_id: validated.data.businessId,
                 service_id: validated.data.serviceId,
                 customer_name: validated.data.customerName,
-                customer_phone: validated.data.customerPhone ?? null,
+                customer_phone: validated.data.customerPhone ?? normalizedPhone,
                 notes: validated.data.notes ?? null,
                 starts_at: slot.startsAt,
                 ends_at: slot.endsAt,
                 status: "confirmed",
               })
-              .select("id, starts_at, ends_at, status, customer_name")
+              .select("id, starts_at, ends_at, status, customer_name, customer_phone")
               .single();
 
             if (error?.code === "23P01") {
@@ -594,6 +610,7 @@ export async function POST(request: Request) {
                 timeZone: context.timezone,
                 status: data.status,
                 customerName: data.customer_name,
+                customerPhone: data.customer_phone,
               },
             };
           } catch (error) {
@@ -1196,6 +1213,41 @@ function nearestSlots(slots: string[], targetTime: string, limit = 6): string[] 
 
 function findSlotByLabel(slots: AvailableSlot[], normalizedTime: string) {
   return slots.find((slot) => slot.label === normalizedTime);
+}
+
+function normalizeAndValidatePhone(raw: string | null | undefined): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  if (/[a-zA-Z]/.test(trimmed)) return null;
+
+  const hasLeadingPlus = trimmed.startsWith("+");
+  let digits = trimmed.replace(/\D/g, "");
+
+  const hasDoubleZeroPrefix = !hasLeadingPlus && digits.startsWith("00");
+  if (hasDoubleZeroPrefix) {
+    digits = digits.slice(2);
+  }
+
+  if (digits.length < 9 || digits.length > 15) {
+    return null;
+  }
+
+  if (/^(\d)\1+$/.test(digits)) {
+    return null;
+  }
+
+  if (
+    digits === "123456789" ||
+    digits === "987654321" ||
+    digits === "012345678" ||
+    digits === "1234567890"
+  ) {
+    return null;
+  }
+
+  return hasLeadingPlus || hasDoubleZeroPrefix ? `+${digits}` : digits;
 }
 
 function cleanOptional(value: string | null | undefined): string | undefined {
