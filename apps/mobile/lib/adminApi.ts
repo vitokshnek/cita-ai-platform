@@ -1,3 +1,4 @@
+import * as SecureStore from "expo-secure-store";
 import { getApiBaseUrl, getBusinessId } from "./chatApi";
 
 export interface AdminAppointment {
@@ -34,15 +35,97 @@ export class AdminUnauthorizedError extends Error {
 
 const DEFAULT_TIMEOUT_MS = 25000;
 const EMBEDDING_TIMEOUT_MS = 45000;
+const ADMIN_TOKEN_STORAGE_KEY = "cita_admin_session_token_v1";
 
 let adminSessionToken: string | null = null;
 
-export function hasAdminToken(): boolean {
-  return Boolean(adminSessionToken);
+function isTokenLocallyValid(token: string | null | undefined): boolean {
+  if (!token) return false;
+  const parts = token.split(".");
+  if (parts.length !== 2) return false;
+  const expiresAt = Number(parts[0]);
+  return Number.isSafeInteger(expiresAt) && expiresAt > Date.now();
 }
 
-export function clearAdminToken(): void {
+async function saveStoredToken(token: string): Promise<void> {
+  try {
+    await SecureStore.setItemAsync(ADMIN_TOKEN_STORAGE_KEY, token);
+  } catch {
+    // Fallback to in-memory token if SecureStore is unavailable
+  }
+}
+
+async function readStoredToken(): Promise<string | null> {
+  try {
+    return await SecureStore.getItemAsync(ADMIN_TOKEN_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+async function deleteStoredToken(): Promise<void> {
+  try {
+    await SecureStore.deleteItemAsync(ADMIN_TOKEN_STORAGE_KEY);
+  } catch {
+    // Ignore cleanup errors
+  }
+}
+
+export function hasAdminToken(): boolean {
+  return isTokenLocallyValid(adminSessionToken);
+}
+
+export async function clearAdminToken(): Promise<void> {
   adminSessionToken = null;
+  await deleteStoredToken();
+}
+
+export async function restoreAdminSession(): Promise<boolean> {
+  if (isTokenLocallyValid(adminSessionToken)) {
+    return true;
+  }
+
+  const stored = await readStoredToken();
+  if (!isTokenLocallyValid(stored)) {
+    await clearAdminToken();
+    return false;
+  }
+
+  adminSessionToken = stored;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+
+  try {
+    const response = await fetch(`${getApiBaseUrl()}/api/admin/auth`, {
+      method: "GET",
+      headers: {
+        Accept: "application/json",
+        Authorization: `Bearer ${stored}`,
+      },
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      return true;
+    }
+
+    const data = (await response.json().catch(() => null)) as {
+      authenticated?: boolean;
+    } | null;
+
+    if (data && data.authenticated === false) {
+      await clearAdminToken();
+      return false;
+    }
+
+    return true;
+  } catch {
+    // Keep token on transient network failure; data fetch will report connectivity error
+    return true;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function requestJson<T>(
@@ -105,7 +188,7 @@ async function requestJson<T>(
         : null;
 
     if (response.status === 401 && requireAuth) {
-      adminSessionToken = null;
+      await clearAdminToken();
       throw new AdminUnauthorizedError(
         serverError ?? "Sesión expirada. Inicia sesión de nuevo.",
       );
@@ -150,11 +233,12 @@ export async function loginAdmin(password: string): Promise<void> {
   }
 
   adminSessionToken = data.token;
+  await saveStoredToken(data.token);
 }
 
 export async function logoutAdmin(): Promise<void> {
   const previousToken = adminSessionToken;
-  adminSessionToken = null;
+  await clearAdminToken();
 
   if (!previousToken) return;
 

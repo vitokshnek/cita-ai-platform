@@ -5,6 +5,7 @@ import {
   ActivityIndicator,
   Alert,
   KeyboardAvoidingView,
+  Linking,
   Platform,
   Pressable,
   RefreshControl,
@@ -24,12 +25,19 @@ import {
   hasAdminToken,
   loginAdmin,
   logoutAdmin,
+  restoreAdminSession,
   type AdminAppointment,
   type KnowledgeChunk,
 } from "../lib/adminApi";
 
 type AdminTab = "agenda" | "knowledge";
-type AgendaFilter = "all" | "confirmed";
+type AgendaFilter = "all" | "today" | "upcoming" | "cancelled";
+
+interface AgendaSection {
+  key: string;
+  title: string;
+  items: AdminAppointment[];
+}
 
 function formatCreatedAt(iso: string): string {
   const date = new Date(iso);
@@ -43,17 +51,59 @@ function formatCreatedAt(iso: string): string {
   });
 }
 
+function getTodayDateString(timeZone: string): string {
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(new Date());
+    const year = parts.find((p) => p.type === "year")?.value;
+    const month = parts.find((p) => p.type === "month")?.value;
+    const day = parts.find((p) => p.type === "day")?.value;
+    if (year && month && day) {
+      return `${year}-${month}-${day}`;
+    }
+  } catch {
+    // Fallback to device local date
+  }
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function normalizePhoneForTel(raw: string): string {
+  return raw.trim().replace(/(?!^\+)[^\d]/g, "");
+}
+
+function normalizePhoneForWhatsApp(raw: string): string {
+  let digits = raw.replace(/\D/g, "");
+  if (digits.startsWith("00")) {
+    digits = digits.slice(2);
+  }
+  if (digits.length === 9 && /^[6789]/.test(digits)) {
+    digits = `34${digits}`;
+  }
+  return digits;
+}
+
 export default function AdminScreen() {
   const router = useRouter();
 
+  const [checkingSession, setCheckingSession] = useState(!hasAdminToken());
   const [authenticated, setAuthenticated] = useState(hasAdminToken());
   const [password, setPassword] = useState("");
   const [loginLoading, setLoginLoading] = useState(false);
 
   const [activeTab, setActiveTab] = useState<AdminTab>("agenda");
   const [agendaFilter, setAgendaFilter] = useState<AgendaFilter>("all");
+  const [searchQuery, setSearchQuery] = useState("");
 
   const [businessName, setBusinessName] = useState("Clínica Dental Velázquez");
+  const [businessTimeZone, setBusinessTimeZone] = useState("Europe/Madrid");
   const [appointments, setAppointments] = useState<AdminAppointment[]>([]);
   const [chunks, setChunks] = useState<KnowledgeChunk[]>([]);
 
@@ -65,6 +115,25 @@ export default function AdminScreen() {
   const [savingChunk, setSavingChunk] = useState(false);
 
   const [errorText, setErrorText] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (authenticated) {
+      setCheckingSession(false);
+      return;
+    }
+
+    let active = true;
+    void (async () => {
+      const restored = await restoreAdminSession();
+      if (!active) return;
+      setAuthenticated(restored);
+      setCheckingSession(false);
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [authenticated]);
 
   const handleBackToChat = () => {
     if (router.canGoBack()) {
@@ -101,6 +170,7 @@ export default function AdminScreen() {
           fetchKnowledgeChunks(),
         ]);
         setBusinessName(agendaResult.businessName);
+        setBusinessTimeZone(agendaResult.timeZone);
         setAppointments(agendaResult.appointments);
         setChunks(knowledgeResult);
       } catch (error) {
@@ -143,7 +213,43 @@ export default function AdminScreen() {
     setAppointments([]);
     setChunks([]);
     setNewChunkText("");
+    setSearchQuery("");
     setErrorText(null);
+  };
+
+  const handleCallPatient = async (phone: string) => {
+    const normalized = normalizePhoneForTel(phone);
+    if (!normalized) {
+      Alert.alert("Teléfono no válido", "No se pudo interpretar el número.");
+      return;
+    }
+    try {
+      await Linking.openURL(`tel:${normalized}`);
+    } catch {
+      Alert.alert(
+        "No se pudo llamar",
+        "No se ha podido abrir el marcador telefónico en este dispositivo.",
+      );
+    }
+  };
+
+  const handleWhatsAppPatient = async (item: AdminAppointment) => {
+    if (!item.customerPhone) return;
+    const digits = normalizePhoneForWhatsApp(item.customerPhone);
+    if (!digits) {
+      Alert.alert("Teléfono no válido", "No se pudo abrir WhatsApp.");
+      return;
+    }
+    const text = `Hola ${item.customerName}, te escribimos de ${businessName} sobre tu cita del ${item.date} a las ${item.startTime}.`;
+    const url = `https://wa.me/${digits}?text=${encodeURIComponent(text)}`;
+    try {
+      await Linking.openURL(url);
+    } catch {
+      Alert.alert(
+        "WhatsApp no disponible",
+        "No se pudo abrir WhatsApp en este dispositivo.",
+      );
+    }
   };
 
   const confirmCancelAppointment = (item: AdminAppointment) => {
@@ -224,17 +330,122 @@ export default function AdminScreen() {
     );
   };
 
-  const confirmedCount = useMemo(
-    () => appointments.filter((item) => item.status === "confirmed").length,
-    [appointments],
+  const todayDate = useMemo(
+    () => getTodayDateString(businessTimeZone),
+    [businessTimeZone],
   );
 
-  const visibleAppointments = useMemo(() => {
-    if (agendaFilter === "confirmed") {
-      return appointments.filter((item) => item.status === "confirmed");
+  const counts = useMemo(() => {
+    let today = 0;
+    let upcoming = 0;
+    let cancelled = 0;
+    let confirmed = 0;
+
+    for (const item of appointments) {
+      if (item.status === "confirmed") {
+        confirmed += 1;
+        if (item.date === todayDate) {
+          today += 1;
+        } else if (item.date > todayDate) {
+          upcoming += 1;
+        }
+      } else {
+        cancelled += 1;
+      }
     }
-    return appointments;
-  }, [appointments, agendaFilter]);
+
+    return {
+      all: appointments.length,
+      confirmed,
+      today,
+      upcoming,
+      cancelled,
+    };
+  }, [appointments, todayDate]);
+
+  const agendaSections = useMemo<AgendaSection[]>(() => {
+    const query = searchQuery.trim().toLowerCase();
+    const queryDigits = query.replace(/\D/g, "");
+
+    const searched = appointments.filter((item) => {
+      if (!query) return true;
+      const inName = item.customerName.toLowerCase().includes(query);
+      const inService = item.serviceName.toLowerCase().includes(query);
+      const inDate = item.date.toLowerCase().includes(query);
+      const phone = item.customerPhone ?? "";
+      const inPhoneText = phone.toLowerCase().includes(query);
+      const inPhoneDigits =
+        queryDigits.length >= 3 &&
+        phone.replace(/\D/g, "").includes(queryDigits);
+      return inName || inService || inDate || inPhoneText || inPhoneDigits;
+    });
+
+    if (agendaFilter === "today") {
+      const items = searched.filter(
+        (item) => item.status === "confirmed" && item.date === todayDate,
+      );
+      return items.length > 0
+        ? [{ key: "today", title: `Hoy (${todayDate})`, items }]
+        : [];
+    }
+
+    if (agendaFilter === "upcoming") {
+      const items = searched.filter(
+        (item) => item.status === "confirmed" && item.date > todayDate,
+      );
+      return items.length > 0
+        ? [{ key: "upcoming", title: "Próximas citas", items }]
+        : [];
+    }
+
+    if (agendaFilter === "cancelled") {
+      const items = searched.filter((item) => item.status !== "confirmed");
+      return items.length > 0
+        ? [{ key: "cancelled", title: "Canceladas", items }]
+        : [];
+    }
+
+    const todayItems = searched.filter(
+      (item) => item.status === "confirmed" && item.date === todayDate,
+    );
+    const upcomingItems = searched.filter(
+      (item) => item.status === "confirmed" && item.date > todayDate,
+    );
+    const historyItems = searched.filter(
+      (item) => item.status !== "confirmed" || item.date < todayDate,
+    );
+
+    const sections: AgendaSection[] = [];
+    if (todayItems.length > 0) {
+      sections.push({
+        key: "today",
+        title: `Hoy · ${todayDate}`,
+        items: todayItems,
+      });
+    }
+    if (upcomingItems.length > 0) {
+      sections.push({
+        key: "upcoming",
+        title: "Próximas",
+        items: upcomingItems,
+      });
+    }
+    if (historyItems.length > 0) {
+      sections.push({
+        key: "history",
+        title: "Historial y canceladas",
+        items: historyItems,
+      });
+    }
+    return sections;
+  }, [appointments, agendaFilter, searchQuery, todayDate]);
+
+  const filterChips: { id: AgendaFilter; label: string }[] = [
+    { id: "all", label: `Todas (${counts.all})` },
+    { id: "today", label: `Hoy (${counts.today})` },
+    { id: "upcoming", label: `Próximas (${counts.upcoming})` },
+    { id: "cancelled", label: `Canceladas (${counts.cancelled})` },
+  ];
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: "#f8fafc" }}>
@@ -275,7 +486,14 @@ export default function AdminScreen() {
           ) : null}
         </View>
 
-        {!authenticated ? (
+        {checkingSession ? (
+          <View className="flex-1 items-center justify-center px-5">
+            <ActivityIndicator size="small" color="#0f172a" />
+            <Text className="mt-2 text-xs text-slate-500">
+              Comprobando sesión...
+            </Text>
+          </View>
+        ) : !authenticated ? (
           <View className="flex-1 justify-center px-5">
             <View className="rounded-2xl border border-slate-200 bg-white p-5 gap-4">
               <View>
@@ -284,7 +502,8 @@ export default function AdminScreen() {
                 </Text>
                 <Text className="mt-1 text-xs text-slate-500">
                   Introduce la contraseña de administración para gestionar citas
-                  y Conocimiento IA.
+                  y Conocimiento IA. La sesión se guarda de forma segura en este
+                  dispositivo.
                 </Text>
               </View>
 
@@ -344,7 +563,7 @@ export default function AdminScreen() {
                       : "text-xs font-medium text-slate-700"
                   }
                 >
-                  {`Agenda (${confirmedCount})`}
+                  {`Agenda (${counts.confirmed})`}
                 </Text>
               </Pressable>
 
@@ -393,130 +612,188 @@ export default function AdminScreen() {
                 </View>
               ) : activeTab === "agenda" ? (
                 <>
-                  <View className="flex-row items-center justify-between">
-                    <View className="flex-row gap-2">
+                  <View className="flex-row items-center gap-2">
+                    <TextInput
+                      value={searchQuery}
+                      onChangeText={setSearchQuery}
+                      placeholder="Buscar por paciente, teléfono o servicio..."
+                      placeholderTextColor="#94a3b8"
+                      autoCorrect={false}
+                      className="flex-1 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900"
+                    />
+                    {searchQuery.length > 0 ? (
                       <Pressable
-                        onPress={() => setAgendaFilter("all")}
-                        className={
-                          agendaFilter === "all"
-                            ? "rounded-full bg-slate-900 px-3 py-1.5"
-                            : "rounded-full border border-slate-300 bg-white px-3 py-1.5"
-                        }
+                        onPress={() => setSearchQuery("")}
+                        className="rounded-xl border border-slate-200 bg-white px-3 py-2.5"
                       >
-                        <Text
-                          className={
-                            agendaFilter === "all"
-                              ? "text-xs font-medium text-white"
-                              : "text-xs font-medium text-slate-700"
-                          }
-                        >
-                          {`Todas (${appointments.length})`}
+                        <Text className="text-xs font-semibold text-slate-600">
+                          ✕
                         </Text>
                       </Pressable>
-
+                    ) : (
                       <Pressable
-                        onPress={() => setAgendaFilter("confirmed")}
-                        className={
-                          agendaFilter === "confirmed"
-                            ? "rounded-full bg-slate-900 px-3 py-1.5"
-                            : "rounded-full border border-slate-300 bg-white px-3 py-1.5"
-                        }
+                        onPress={() => void loadAdminData(true)}
+                        className="rounded-xl border border-slate-200 bg-white px-3 py-2.5"
                       >
-                        <Text
-                          className={
-                            agendaFilter === "confirmed"
-                              ? "text-xs font-medium text-white"
-                              : "text-xs font-medium text-slate-700"
-                          }
-                        >
-                          {`Activas (${confirmedCount})`}
+                        <Text className="text-xs font-medium text-slate-700">
+                          Actualizar
                         </Text>
                       </Pressable>
-                    </View>
-
-                    <Pressable
-                      onPress={() => void loadAdminData(true)}
-                      className="rounded-lg border border-slate-200 bg-white px-3 py-1.5"
-                    >
-                      <Text className="text-xs font-medium text-slate-700">
-                        Actualizar
-                      </Text>
-                    </Pressable>
+                    )}
                   </View>
 
-                  {visibleAppointments.length === 0 ? (
+                  <View className="flex-row flex-wrap gap-2">
+                    {filterChips.map((chip) => {
+                      const selected = agendaFilter === chip.id;
+                      return (
+                        <Pressable
+                          key={chip.id}
+                          onPress={() => setAgendaFilter(chip.id)}
+                          className={
+                            selected
+                              ? "rounded-full bg-slate-900 px-3 py-1.5"
+                              : "rounded-full border border-slate-300 bg-white px-3 py-1.5"
+                          }
+                        >
+                          <Text
+                            className={
+                              selected
+                                ? "text-xs font-medium text-white"
+                                : "text-xs font-medium text-slate-700"
+                            }
+                          >
+                            {chip.label}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+
+                  {agendaSections.length === 0 ? (
                     <View className="rounded-2xl border border-slate-200 bg-white p-5 items-center">
                       <Text className="text-sm text-slate-500">
-                        No hay citas en esta vista.
+                        No hay citas que coincidan con esta vista.
                       </Text>
                     </View>
                   ) : (
-                    visibleAppointments.map((item) => {
-                      const isConfirmed = item.status === "confirmed";
-                      const isBusy = busyId === item.id;
+                    agendaSections.map((section) => (
+                      <View key={section.key} className="gap-2.5">
+                        <View className="flex-row items-center justify-between pt-1">
+                          <Text className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                            {section.title}
+                          </Text>
+                          <Text className="text-xs text-slate-400">
+                            {`${section.items.length}`}
+                          </Text>
+                        </View>
 
-                      return (
-                        <View
-                          key={item.id}
-                          className="rounded-2xl border border-slate-200 bg-white p-4 gap-2"
-                        >
-                          <View className="flex-row items-center justify-between gap-2">
-                            <Text className="text-xs font-semibold text-slate-900">
-                              {`${item.date} · ${item.startTime} - ${item.endTime}`}
-                            </Text>
+                        {section.items.map((item) => {
+                          const isConfirmed = item.status === "confirmed";
+                          const isToday = item.date === todayDate && isConfirmed;
+                          const isBusy = busyId === item.id;
+
+                          return (
                             <View
+                              key={item.id}
                               className={
-                                isConfirmed
-                                  ? "rounded-full bg-emerald-100 px-2.5 py-0.5"
-                                  : "rounded-full bg-slate-200 px-2.5 py-0.5"
+                                isToday
+                                  ? "rounded-2xl border border-sky-300 bg-white p-4 gap-2"
+                                  : "rounded-2xl border border-slate-200 bg-white p-4 gap-2"
                               }
                             >
-                              <Text
-                                className={
-                                  isConfirmed
-                                    ? "text-xs font-medium text-emerald-800"
-                                    : "text-xs font-medium text-slate-600"
-                                }
-                              >
-                                {isConfirmed ? "Confirmada" : "Cancelada"}
-                              </Text>
-                            </View>
-                          </View>
-
-                          <Text className="text-sm font-semibold text-slate-900">
-                            {item.serviceName}
-                            {item.durationMinutes
-                              ? ` (${item.durationMinutes} min)`
-                              : ""}
-                          </Text>
-
-                          <Text className="text-sm text-slate-700">
-                            {item.customerName}
-                            {item.customerPhone ? ` · ${item.customerPhone}` : ""}
-                          </Text>
-
-                          {item.notes ? (
-                            <Text className="text-xs text-slate-500">
-                              {`Nota: ${item.notes}`}
-                            </Text>
-                          ) : null}
-
-                          {isConfirmed ? (
-                            <View className="pt-1">
-                              <Pressable
-                                onPress={() => confirmCancelAppointment(item)}
-                                disabled={isBusy}
-                                className="self-start rounded-lg border border-red-200 bg-red-50 px-3 py-1.5"
-                              >
-                                <Text className="text-xs font-medium text-red-700">
-                                  {isBusy ? "Cancelando..." : "Cancelar cita"}
+                              <View className="flex-row items-center justify-between gap-2">
+                                <Text className="text-xs font-semibold text-slate-900">
+                                  {`${item.date} · ${item.startTime} - ${item.endTime}`}
                                 </Text>
-                              </Pressable>
+                                <View
+                                  className={
+                                    isConfirmed
+                                      ? "rounded-full bg-emerald-100 px-2.5 py-0.5"
+                                      : "rounded-full bg-slate-200 px-2.5 py-0.5"
+                                  }
+                                >
+                                  <Text
+                                    className={
+                                      isConfirmed
+                                        ? "text-xs font-medium text-emerald-800"
+                                        : "text-xs font-medium text-slate-600"
+                                    }
+                                  >
+                                    {isConfirmed ? "Confirmada" : "Cancelada"}
+                                  </Text>
+                                </View>
+                              </View>
+
+                              <Text className="text-sm font-semibold text-slate-900">
+                                {item.serviceName}
+                                {item.durationMinutes
+                                  ? ` (${item.durationMinutes} min)`
+                                  : ""}
+                              </Text>
+
+                              <Text className="text-sm text-slate-700">
+                                {item.customerName}
+                                {item.customerPhone
+                                  ? ` · ${item.customerPhone}`
+                                  : ""}
+                              </Text>
+
+                              {item.notes ? (
+                                <Text className="text-xs text-slate-500">
+                                  {`Nota: ${item.notes}`}
+                                </Text>
+                              ) : null}
+
+                              <View className="flex-row flex-wrap items-center gap-2 pt-1">
+                                {item.customerPhone ? (
+                                  <>
+                                    <Pressable
+                                      onPress={() =>
+                                        void handleCallPatient(
+                                          item.customerPhone!,
+                                        )
+                                      }
+                                      className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5"
+                                    >
+                                      <Text className="text-xs font-medium text-slate-800">
+                                        Llamar
+                                      </Text>
+                                    </Pressable>
+
+                                    <Pressable
+                                      onPress={() =>
+                                        void handleWhatsAppPatient(item)
+                                      }
+                                      className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5"
+                                    >
+                                      <Text className="text-xs font-medium text-emerald-800">
+                                        WhatsApp
+                                      </Text>
+                                    </Pressable>
+                                  </>
+                                ) : null}
+
+                                {isConfirmed ? (
+                                  <Pressable
+                                    onPress={() =>
+                                      confirmCancelAppointment(item)
+                                    }
+                                    disabled={isBusy}
+                                    className="rounded-lg border border-red-200 bg-red-50 px-3 py-1.5"
+                                  >
+                                    <Text className="text-xs font-medium text-red-700">
+                                      {isBusy
+                                        ? "Cancelando..."
+                                        : "Cancelar cita"}
+                                    </Text>
+                                  </Pressable>
+                                ) : null}
+                              </View>
                             </View>
-                          ) : null}
-                        </View>
-                      );
-                    })
+                          );
+                        })}
+                      </View>
+                    ))
                   )}
                 </>
               ) : (
