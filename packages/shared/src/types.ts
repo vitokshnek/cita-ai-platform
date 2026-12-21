@@ -16,6 +16,18 @@ const uuidSchema = z.string().uuid();
 
 export const timeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 
+export const WEEKDAYS = [
+  "monday",
+  "tuesday",
+  "wednesday",
+  "thursday",
+  "friday",
+  "saturday",
+  "sunday",
+] as const;
+
+export type Weekday = (typeof WEEKDAYS)[number];
+
 export const isoDateSchema = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/)
@@ -50,6 +62,102 @@ export const workingHoursSchema = z
   .strict();
 
 export type WorkingHours = z.infer<typeof workingHoursSchema>;
+
+const editableDayScheduleSchema = z
+  .object({
+    closed: z.boolean(),
+    open: timeSchema.optional(),
+    close: timeSchema.optional(),
+  })
+  .strict()
+  .superRefine((day, ctx) => {
+    if (!day.closed) {
+      if (!day.open || !day.close) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Indica hora de apertura y cierre (HH:mm) para los días abiertos.",
+        });
+      } else if (day.close <= day.open) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "La hora de cierre debe ser posterior a la de apertura.",
+        });
+      }
+    }
+  });
+
+export const updateWorkingHoursInputSchema = z
+  .object({
+    businessId: uuidSchema,
+    workingHours: z
+      .object({
+        monday: editableDayScheduleSchema,
+        tuesday: editableDayScheduleSchema,
+        wednesday: editableDayScheduleSchema,
+        thursday: editableDayScheduleSchema,
+        friday: editableDayScheduleSchema,
+        saturday: editableDayScheduleSchema,
+        sunday: editableDayScheduleSchema,
+      })
+      .strict(),
+  })
+  .strict();
+
+export type UpdateWorkingHoursInput = z.infer<typeof updateWorkingHoursInputSchema>;
+
+export const createServiceInputSchema = z
+  .object({
+    businessId: uuidSchema,
+    name: z
+      .string()
+      .trim()
+      .min(2, "El nombre del servicio debe tener al menos 2 caracteres.")
+      .max(120),
+    durationMinutes: z
+      .number()
+      .int("La duración debe ser un número entero de minutos.")
+      .min(5, "La duración mínima es de 5 minutos.")
+      .max(480, "La duración máxima es de 480 minutos."),
+    priceEur: z
+      .number()
+      .finite("El precio no es válido.")
+      .min(0, "El precio no puede ser negativo.")
+      .max(100000, "El precio supera el límite permitido."),
+    description: z.string().trim().max(500).optional().nullable(),
+    isActive: z.boolean().optional().default(true),
+  })
+  .strict();
+
+export type CreateServiceInput = z.infer<typeof createServiceInputSchema>;
+
+export const updateServiceInputSchema = z
+  .object({
+    businessId: uuidSchema,
+    serviceId: uuidSchema,
+    name: z
+      .string()
+      .trim()
+      .min(2, "El nombre del servicio debe tener al menos 2 caracteres.")
+      .max(120)
+      .optional(),
+    durationMinutes: z
+      .number()
+      .int("La duración debe ser un número entero de minutos.")
+      .min(5, "La duración mínima es de 5 minutos.")
+      .max(480, "La duración máxima es de 480 minutos.")
+      .optional(),
+    priceEur: z
+      .number()
+      .finite("El precio no es válido.")
+      .min(0, "El precio no puede ser negativo.")
+      .max(100000, "El precio supera el límite permitido.")
+      .optional(),
+    description: z.string().trim().max(500).optional().nullable(),
+    isActive: z.boolean().optional(),
+  })
+  .strict();
+
+export type UpdateServiceInput = z.infer<typeof updateServiceInputSchema>;
 
 export const messageSchema = z
   .object({
@@ -252,18 +360,30 @@ export type Database = {
           business_id: string;
           name: string;
           duration_minutes: number;
+          price_eur: number;
+          description: string | null;
+          is_active: boolean;
+          created_at: string;
         };
         Insert: {
           id?: string;
           business_id: string;
           name: string;
           duration_minutes?: number;
+          price_eur: number;
+          description?: string | null;
+          is_active?: boolean;
+          created_at?: string;
         };
         Update: {
           id?: string;
           business_id?: string;
           name?: string;
           duration_minutes?: number;
+          price_eur?: number;
+          description?: string | null;
+          is_active?: boolean;
+          created_at?: string;
         };
         Relationships: [];
       };

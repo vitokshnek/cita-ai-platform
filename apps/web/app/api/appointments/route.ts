@@ -81,7 +81,7 @@ export async function GET(request: Request) {
     supabase.from("businesses").select("*").eq("id", businessId).maybeSingle(),
     supabase
       .from("services")
-      .select("id, name, duration_minutes")
+      .select("id, name, duration_minutes, price_eur, description, is_active, created_at")
       .eq("business_id", businessId)
       .order("name", { ascending: true }),
     supabase
@@ -126,6 +126,10 @@ export async function GET(request: Request) {
       id: service.id,
       name: service.name,
       durationMinutes: service.duration_minutes,
+      priceEur: Number(service.price_eur),
+      description: service.description ?? null,
+      isActive: service.is_active,
+      createdAt: service.created_at,
     };
   });
 
@@ -201,6 +205,7 @@ export async function POST(request: Request) {
     businessId,
     serviceId,
     date,
+    requireActiveService: true,
   });
   if (!availability.ok) {
     return Response.json(

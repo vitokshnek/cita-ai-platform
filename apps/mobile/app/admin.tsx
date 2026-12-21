@@ -21,12 +21,16 @@ import {
   addKnowledgeChunk,
   AdminUnauthorizedError,
   cancelAdminAppointment,
+  createAdminService,
   createManualAppointment,
   createScheduleBlock,
+  deleteAdminService,
   deleteKnowledgeChunk,
   deleteScheduleBlock,
   fetchAdminAppointments,
   fetchAdminAvailability,
+  fetchAdminServices,
+  fetchBusinessSettings,
   fetchKnowledgeChunks,
   fetchScheduleBlocks,
   hasAdminToken,
@@ -34,18 +38,22 @@ import {
   logoutAdmin,
   registerAdminPushToken,
   restoreAdminSession,
+  updateAdminService,
+  updateWorkingHours,
   type AdminAppointment,
   type AdminScheduleBlock,
   type AdminService,
   type AvailableSlotItem,
   type KnowledgeChunk,
+  type Weekday,
+  type WeekWorkingHours,
 } from "../lib/adminApi";
 import {
   getPushPlatform,
   requestExpoPushToken,
 } from "../lib/pushNotifications";
 
-type AdminTab = "agenda" | "blocks" | "knowledge";
+type AdminTab = "agenda" | "blocks" | "knowledge" | "config";
 type AgendaFilter = "all" | "today" | "upcoming" | "cancelled";
 
 interface AgendaSection {
@@ -54,8 +62,66 @@ interface AgendaSection {
   items: AdminAppointment[];
 }
 
+interface DayDraft {
+  closed: boolean;
+  open: string;
+  close: string;
+}
+
+type WeekDraft = Record<Weekday, DayDraft>;
+
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+const PRICE_RE = /^\d+([.,]\d{1,2})?$/;
 const QUICK_BLOCK_REASONS = ["Festivo", "Vacaciones", "Reunión", "Médico"];
+
+const WEEKDAY_ITEMS: ReadonlyArray<{ key: Weekday; label: string }> = [
+  { key: "monday", label: "Lunes" },
+  { key: "tuesday", label: "Martes" },
+  { key: "wednesday", label: "Miércoles" },
+  { key: "thursday", label: "Jueves" },
+  { key: "friday", label: "Viernes" },
+  { key: "saturday", label: "Sábado" },
+  { key: "sunday", label: "Domingo" },
+];
+
+function createDefaultWeekDraft(): WeekDraft {
+  return {
+    monday: { closed: false, open: "09:00", close: "18:00" },
+    tuesday: { closed: false, open: "09:00", close: "18:00" },
+    wednesday: { closed: false, open: "09:00", close: "18:00" },
+    thursday: { closed: false, open: "09:00", close: "18:00" },
+    friday: { closed: false, open: "09:00", close: "18:00" },
+    saturday: { closed: true, open: "09:00", close: "14:00" },
+    sunday: { closed: true, open: "09:00", close: "14:00" },
+  };
+}
+
+function toWeekDraft(hours: WeekWorkingHours): WeekDraft {
+  const defaults = createDefaultWeekDraft();
+  const next = {} as WeekDraft;
+  for (const { key } of WEEKDAY_ITEMS) {
+    const entry = hours[key];
+    if (entry && !entry.closed) {
+      next[key] = {
+        closed: false,
+        open: entry.open,
+        close: entry.close,
+      };
+    } else {
+      next[key] = {
+        closed: true,
+        open: defaults[key].open,
+        close: defaults[key].close,
+      };
+    }
+  }
+  return next;
+}
+
+function formatPriceEur(value: number): string {
+  return `${Number(value).toFixed(2).replace(".", ",")} €`;
+}
 
 function formatCreatedAt(iso: string): string {
   const date = new Date(iso);
@@ -133,6 +199,7 @@ export default function AdminScreen() {
   const [appointments, setAppointments] = useState<AdminAppointment[]>([]);
   const [blocks, setBlocks] = useState<AdminScheduleBlock[]>([]);
   const [chunks, setChunks] = useState<KnowledgeChunk[]>([]);
+  const [weekDraft, setWeekDraft] = useState<WeekDraft>(createDefaultWeekDraft);
 
   const [loadingData, setLoadingData] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -164,11 +231,27 @@ export default function AdminScreen() {
   const [blockReason, setBlockReason] = useState("");
   const [savingBlock, setSavingBlock] = useState(false);
 
+  // Business config state (Phase 1B)
+  const [savingHours, setSavingHours] = useState(false);
+  const [editingServiceId, setEditingServiceId] = useState<string | null>(null);
+  const [svcName, setSvcName] = useState("");
+  const [svcDuration, setSvcDuration] = useState("30");
+  const [svcPrice, setSvcPrice] = useState("");
+  const [svcDescription, setSvcDescription] = useState("");
+  const [svcActive, setSvcActive] = useState(true);
+  const [savingService, setSavingService] = useState(false);
+
   const [errorText, setErrorText] = useState<string | null>(null);
+  const [noticeText, setNoticeText] = useState<string | null>(null);
 
   const todayDate = useMemo(
     () => getTodayDateString(businessTimeZone),
     [businessTimeZone],
+  );
+
+  const activeServices = useMemo(
+    () => services.filter((svc) => svc.isActive),
+    [services],
   );
 
   useEffect(() => {
@@ -205,6 +288,7 @@ export default function AdminScreen() {
   };
 
   const handleError = useCallback((error: unknown, fallback: string) => {
+    setNoticeText(null);
     if (error instanceof AdminUnauthorizedError) {
       setAuthenticated(false);
       setAppointments([]);
@@ -229,17 +313,26 @@ export default function AdminScreen() {
       setErrorText(null);
 
       try {
-        const [agendaResult, knowledgeResult, blocksResult] = await Promise.all([
+        const [
+          agendaResult,
+          knowledgeResult,
+          blocksResult,
+          settingsResult,
+          servicesResult,
+        ] = await Promise.all([
           fetchAdminAppointments(),
           fetchKnowledgeChunks(),
           fetchScheduleBlocks(),
+          fetchBusinessSettings(),
+          fetchAdminServices(),
         ]);
-        setBusinessName(agendaResult.businessName);
-        setBusinessTimeZone(agendaResult.timeZone);
-        setServices(agendaResult.services);
+        setBusinessName(settingsResult.businessName || agendaResult.businessName);
+        setBusinessTimeZone(settingsResult.timeZone || agendaResult.timeZone);
         setAppointments(agendaResult.appointments);
         setChunks(knowledgeResult);
         setBlocks(blocksResult);
+        setWeekDraft(toWeekDraft(settingsResult.workingHours));
+        setServices(servicesResult);
       } catch (error) {
         handleError(error, "No se pudieron cargar los datos de administración.");
       } finally {
@@ -322,7 +415,11 @@ export default function AdminScreen() {
   }, [manualModalOpen, manualServiceId, manualDate]);
 
   const openManualModal = () => {
-    setManualServiceId((prev) => prev || services[0]?.id || "");
+    setManualServiceId((prev) =>
+      activeServices.some((s) => s.id === prev)
+        ? prev
+        : activeServices[0]?.id || "",
+    );
     setManualDate(todayDate);
     setManualSelectedTime("");
     setManualName("");
@@ -335,7 +432,7 @@ export default function AdminScreen() {
   const handleSaveManualAppointment = async () => {
     if (savingManual) return;
     if (!manualServiceId) {
-      setManualError("Selecciona un servicio.");
+      setManualError("Selecciona un servicio activo.");
       return;
     }
     if (!ISO_DATE_RE.test(manualDate)) {
@@ -377,7 +474,7 @@ export default function AdminScreen() {
         date: manualDate,
         time: manualSelectedTime,
         customerName: manualName,
-        customerPhone: manualPhone,
+        customerPhone: trimmedPhone,
         notes: manualNotes,
       });
       setAppointments((prev) =>
@@ -412,6 +509,7 @@ export default function AdminScreen() {
 
     setSavingBlock(true);
     setErrorText(null);
+    setNoticeText(null);
 
     try {
       const result = await createScheduleBlock({
@@ -436,6 +534,8 @@ export default function AdminScreen() {
           "Bloqueo guardado con aviso",
           `Ya existen ${result.conflictingAppointmentsCount} cita(s) confirmada(s) dentro de ese tramo. Revísalas en la pestaña Agenda si necesitas cancelarlas o avisar al cliente.`,
         );
+      } else {
+        setNoticeText("Bloqueo guardado.");
       }
     } catch (error) {
       handleError(error, "No se pudo guardar el bloqueo.");
@@ -463,11 +563,221 @@ export default function AdminScreen() {
             void (async () => {
               setBusyId(block.id);
               setErrorText(null);
+              setNoticeText(null);
               try {
                 await deleteScheduleBlock(block.id);
                 setBlocks((prev) => prev.filter((item) => item.id !== block.id));
               } catch (error) {
                 handleError(error, "No se pudo eliminar el bloqueo.");
+              } finally {
+                setBusyId(null);
+              }
+            })();
+          },
+        },
+      ],
+    );
+  };
+
+  const updateDayDraft = (
+    dayKey: Weekday,
+    patch: Partial<DayDraft>,
+  ) => {
+    setWeekDraft((prev) => ({
+      ...prev,
+      [dayKey]: {
+        ...prev[dayKey],
+        ...patch,
+      },
+    }));
+  };
+
+  const handleSaveWorkingHours = async () => {
+    if (savingHours) return;
+    setErrorText(null);
+    setNoticeText(null);
+
+    const payload = {} as WeekWorkingHours;
+    for (const { key, label } of WEEKDAY_ITEMS) {
+      const draft = weekDraft[key];
+      if (draft.closed) {
+        payload[key] = { closed: true };
+      } else {
+        const open = draft.open.trim();
+        const close = draft.close.trim();
+        if (!TIME_RE.test(open) || !TIME_RE.test(close)) {
+          setErrorText(
+            `${label}: usa formato HH:mm (por ejemplo 09:00 y 18:00).`,
+          );
+          return;
+        }
+        if (close <= open) {
+          setErrorText(
+            `${label}: la hora de cierre debe ser posterior a la apertura.`,
+          );
+          return;
+        }
+        payload[key] = { closed: false, open, close };
+      }
+    }
+
+    setSavingHours(true);
+    try {
+      const updated = await updateWorkingHours(payload);
+      setWeekDraft(toWeekDraft(updated.workingHours));
+      setNoticeText("Horario habitual actualizado.");
+    } catch (error) {
+      handleError(error, "No se pudo guardar el horario.");
+    } finally {
+      setSavingHours(false);
+    }
+  };
+
+  const resetServiceForm = () => {
+    setEditingServiceId(null);
+    setSvcName("");
+    setSvcDuration("30");
+    setSvcPrice("");
+    setSvcDescription("");
+    setSvcActive(true);
+  };
+
+  const startEditService = (svc: AdminService) => {
+    setErrorText(null);
+    setNoticeText(null);
+    setEditingServiceId(svc.id);
+    setSvcName(svc.name);
+    setSvcDuration(String(svc.durationMinutes));
+    setSvcPrice(String(svc.priceEur).replace(".", ","));
+    setSvcDescription(svc.description ?? "");
+    setSvcActive(svc.isActive);
+  };
+
+  const handleSubmitService = async () => {
+    if (savingService) return;
+    setErrorText(null);
+    setNoticeText(null);
+
+    const trimmedName = svcName.trim();
+    if (trimmedName.length < 2) {
+      setErrorText("El nombre del servicio debe tener al menos 2 caracteres.");
+      return;
+    }
+
+    const durationNum = Number(svcDuration.trim());
+    if (
+      !Number.isInteger(durationNum) ||
+      durationNum < 5 ||
+      durationNum > 480
+    ) {
+      setErrorText("La duración debe ser un entero entre 5 y 480 minutos.");
+      return;
+    }
+
+    const trimmedPrice = svcPrice.trim();
+    if (!PRICE_RE.test(trimmedPrice)) {
+      setErrorText("Indica un precio válido (ejemplo: 35 o 35,50).");
+      return;
+    }
+    const priceNum = Number(trimmedPrice.replace(",", "."));
+    if (!Number.isFinite(priceNum) || priceNum < 0 || priceNum > 100000) {
+      setErrorText("El precio debe estar entre 0 y 100000 €.");
+      return;
+    }
+
+    setSavingService(true);
+    try {
+      if (editingServiceId) {
+        const updated = await updateAdminService(editingServiceId, {
+          name: trimmedName,
+          durationMinutes: durationNum,
+          priceEur: priceNum,
+          description: svcDescription.trim() || null,
+          isActive: svcActive,
+        });
+        setServices((prev) =>
+          prev
+            .map((item) => (item.id === updated.id ? updated : item))
+            .sort((a, b) => a.name.localeCompare(b.name, "es")),
+        );
+        setNoticeText("Servicio actualizado.");
+      } else {
+        const created = await createAdminService({
+          name: trimmedName,
+          durationMinutes: durationNum,
+          priceEur: priceNum,
+          description: svcDescription.trim() || null,
+          isActive: svcActive,
+        });
+        setServices((prev) =>
+          [...prev, created].sort((a, b) => a.name.localeCompare(b.name, "es")),
+        );
+        setNoticeText("Servicio añadido.");
+      }
+      resetServiceForm();
+    } catch (error) {
+      handleError(error, "No se pudo guardar el servicio.");
+    } finally {
+      setSavingService(false);
+    }
+  };
+
+  const handleToggleServiceActive = async (svc: AdminService) => {
+    setBusyId(svc.id);
+    setErrorText(null);
+    setNoticeText(null);
+    try {
+      const updated = await updateAdminService(svc.id, {
+        isActive: !svc.isActive,
+      });
+      setServices((prev) =>
+        prev.map((item) => (item.id === updated.id ? updated : item)),
+      );
+      if (editingServiceId === svc.id) {
+        setSvcActive(updated.isActive);
+      }
+      setNoticeText(
+        updated.isActive ? "Servicio activado." : "Servicio desactivado.",
+      );
+    } catch (error) {
+      handleError(error, "No se pudo cambiar el estado del servicio.");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const confirmDeleteService = (svc: AdminService) => {
+    Alert.alert(
+      "Eliminar servicio",
+      `¿Eliminar "${svc.name}"? Si tiene citas en el historial, no podrá borrarse y tendrás que desactivarlo.`,
+      [
+        { text: "Cancelar", style: "cancel" },
+        {
+          text: "Eliminar",
+          style: "destructive",
+          onPress: () => {
+            void (async () => {
+              setBusyId(svc.id);
+              setErrorText(null);
+              setNoticeText(null);
+              try {
+                await deleteAdminService(svc.id);
+                setServices((prev) => prev.filter((item) => item.id !== svc.id));
+                if (editingServiceId === svc.id) {
+                  resetServiceForm();
+                }
+                setNoticeText("Servicio eliminado.");
+              } catch (error) {
+                if (error instanceof AdminUnauthorizedError) {
+                  handleError(error, error.message);
+                  return;
+                }
+                const message =
+                  error instanceof Error
+                    ? error.message
+                    : "No se pudo eliminar el servicio.";
+                setErrorText(message);
+                Alert.alert("No se puede eliminar", message);
               } finally {
                 setBusyId(null);
               }
@@ -484,6 +794,7 @@ export default function AdminScreen() {
 
     setLoginLoading(true);
     setErrorText(null);
+    setNoticeText(null);
 
     try {
       await loginAdmin(trimmed);
@@ -503,9 +814,11 @@ export default function AdminScreen() {
     setServices([]);
     setBlocks([]);
     setChunks([]);
+    resetServiceForm();
     setNewChunkText("");
     setSearchQuery("");
     setErrorText(null);
+    setNoticeText(null);
   };
 
   const handleCallPatient = async (phone: string) => {
@@ -556,6 +869,7 @@ export default function AdminScreen() {
             void (async () => {
               setBusyId(item.id);
               setErrorText(null);
+              setNoticeText(null);
               try {
                 await cancelAdminAppointment(item.id);
                 setAppointments((prev) =>
@@ -581,6 +895,7 @@ export default function AdminScreen() {
 
     setSavingChunk(true);
     setErrorText(null);
+    setNoticeText(null);
 
     try {
       const created = await addKnowledgeChunk(trimmed);
@@ -606,6 +921,7 @@ export default function AdminScreen() {
             void (async () => {
               setBusyId(chunk.id);
               setErrorText(null);
+              setNoticeText(null);
               try {
                 await deleteKnowledgeChunk(chunk.id);
                 setChunks((prev) => prev.filter((item) => item.id !== chunk.id));
@@ -733,6 +1049,13 @@ export default function AdminScreen() {
     { id: "cancelled", label: `Canceladas (${counts.cancelled})` },
   ];
 
+  const tabs: { id: AdminTab; label: string }[] = [
+    { id: "agenda", label: "Agenda" },
+    { id: "blocks", label: "Bloqueos" },
+    { id: "knowledge", label: "IA" },
+    { id: "config", label: "Config" },
+  ];
+
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: "#f8fafc" }}>
       <StatusBar style="dark" />
@@ -788,8 +1111,8 @@ export default function AdminScreen() {
                 </Text>
                 <Text className="mt-1 text-xs text-slate-500">
                   Introduce la contraseña de administración para gestionar citas,
-                  bloqueos y Conocimiento IA. La sesión se guarda de forma segura
-                  en este dispositivo.
+                  bloqueos, horarios, servicios y Conocimiento IA. La sesión se
+                  guarda de forma segura en este dispositivo.
                 </Text>
               </View>
 
@@ -833,74 +1156,51 @@ export default function AdminScreen() {
           </View>
         ) : (
           <View className="flex-1">
-            <View className="flex-row gap-2 border-b border-slate-200 bg-white px-4 py-2.5">
-              <Pressable
-                onPress={() => setActiveTab("agenda")}
-                className={
-                  activeTab === "agenda"
-                    ? "flex-1 items-center rounded-xl bg-slate-900 py-2"
-                    : "flex-1 items-center rounded-xl border border-slate-200 bg-slate-50 py-2"
-                }
-              >
-                <Text
-                  className={
-                    activeTab === "agenda"
-                      ? "text-xs font-semibold text-white"
-                      : "text-xs font-medium text-slate-700"
-                  }
-                >
-                  {`Agenda (${counts.confirmed})`}
-                </Text>
-              </Pressable>
-
-              <Pressable
-                onPress={() => setActiveTab("blocks")}
-                className={
-                  activeTab === "blocks"
-                    ? "flex-1 items-center rounded-xl bg-slate-900 py-2"
-                    : "flex-1 items-center rounded-xl border border-slate-200 bg-slate-50 py-2"
-                }
-              >
-                <Text
-                  className={
-                    activeTab === "blocks"
-                      ? "text-xs font-semibold text-white"
-                      : "text-xs font-medium text-slate-700"
-                  }
-                >
-                  {`Bloqueos (${blocks.length})`}
-                </Text>
-              </Pressable>
-
-              <Pressable
-                onPress={() => setActiveTab("knowledge")}
-                className={
-                  activeTab === "knowledge"
-                    ? "flex-1 items-center rounded-xl bg-slate-900 py-2"
-                    : "flex-1 items-center rounded-xl border border-slate-200 bg-slate-50 py-2"
-                }
-              >
-                <Text
-                  className={
-                    activeTab === "knowledge"
-                      ? "text-xs font-semibold text-white"
-                      : "text-xs font-medium text-slate-700"
-                  }
-                >
-                  {`IA (${chunks.length})`}
-                </Text>
-              </Pressable>
+            <View className="flex-row gap-1.5 border-b border-slate-200 bg-white px-3 py-2.5">
+              {tabs.map((tab) => {
+                const selected = activeTab === tab.id;
+                return (
+                  <Pressable
+                    key={tab.id}
+                    onPress={() => {
+                      setActiveTab(tab.id);
+                      setErrorText(null);
+                      setNoticeText(null);
+                    }}
+                    className={
+                      selected
+                        ? "flex-1 items-center rounded-xl bg-slate-900 px-1 py-2"
+                        : "flex-1 items-center rounded-xl border border-slate-200 bg-slate-50 px-1 py-2"
+                    }
+                  >
+                    <Text
+                      numberOfLines={1}
+                      className={
+                        selected
+                          ? "text-xs font-semibold text-white"
+                          : "text-xs font-medium text-slate-700"
+                      }
+                    >
+                      {tab.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
             </View>
 
             {errorText ? (
               <View className="border-b border-red-200 bg-red-50 px-4 py-2.5">
                 <Text className="text-xs text-red-700">{errorText}</Text>
               </View>
+            ) : noticeText ? (
+              <View className="border-b border-emerald-200 bg-emerald-50 px-4 py-2.5">
+                <Text className="text-xs text-emerald-800">{noticeText}</Text>
+              </View>
             ) : null}
 
             <ScrollView
               className="flex-1"
-              contentContainerStyle={{ padding: 16, paddingBottom: 32, gap: 12 }}
+              contentContainerStyle={{ padding: 16, paddingBottom: 36, gap: 12 }}
               refreshControl={
                 <RefreshControl
                   refreshing={refreshing}
@@ -1336,7 +1636,7 @@ export default function AdminScreen() {
                     })
                   )}
                 </>
-              ) : (
+              ) : activeTab === "knowledge" ? (
                 <>
                   <View className="rounded-2xl border border-slate-200 bg-white p-4 gap-3">
                     <Text className="text-sm font-semibold text-slate-900">
@@ -1409,6 +1709,320 @@ export default function AdminScreen() {
                     })
                   )}
                 </>
+              ) : (
+                <>
+                  {/* Horario habitual */}
+                  <View className="rounded-2xl border border-slate-200 bg-white p-4 gap-3">
+                    <View>
+                      <Text className="text-sm font-semibold text-slate-900">
+                        Horario habitual
+                      </Text>
+                      <Text className="mt-0.5 text-xs text-slate-500">
+                        {`Horario continuo por día (${businessTimeZone}). Para pausas puntuales o festivos usa la pestaña Bloqueos.`}
+                      </Text>
+                    </View>
+
+                    <View className="gap-2">
+                      {WEEKDAY_ITEMS.map(({ key, label }) => {
+                        const day = weekDraft[key];
+                        return (
+                          <View
+                            key={key}
+                            className="rounded-xl border border-slate-200 bg-slate-50 p-3 gap-2"
+                          >
+                            <View className="flex-row items-center justify-between">
+                              <Text className="text-xs font-semibold text-slate-800">
+                                {label}
+                              </Text>
+                              <Pressable
+                                onPress={() =>
+                                  updateDayDraft(key, { closed: !day.closed })
+                                }
+                                className={
+                                  day.closed
+                                    ? "rounded-full bg-slate-200 px-3 py-1"
+                                    : "rounded-full bg-emerald-100 px-3 py-1"
+                                }
+                              >
+                                <Text
+                                  className={
+                                    day.closed
+                                      ? "text-xs font-medium text-slate-700"
+                                      : "text-xs font-medium text-emerald-800"
+                                  }
+                                >
+                                  {day.closed ? "Cerrado" : "Abierto"}
+                                </Text>
+                              </Pressable>
+                            </View>
+
+                            {!day.closed ? (
+                              <View className="flex-row gap-2.5">
+                                <View className="flex-1 gap-1">
+                                  <Text className="text-xs text-slate-500">
+                                    Apertura (HH:mm)
+                                  </Text>
+                                  <TextInput
+                                    value={day.open}
+                                    onChangeText={(val) =>
+                                      updateDayDraft(key, { open: val })
+                                    }
+                                    placeholder="09:00"
+                                    placeholderTextColor="#94a3b8"
+                                    autoCorrect={false}
+                                    className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900"
+                                  />
+                                </View>
+                                <View className="flex-1 gap-1">
+                                  <Text className="text-xs text-slate-500">
+                                    Cierre (HH:mm)
+                                  </Text>
+                                  <TextInput
+                                    value={day.close}
+                                    onChangeText={(val) =>
+                                      updateDayDraft(key, { close: val })
+                                    }
+                                    placeholder="18:00"
+                                    placeholderTextColor="#94a3b8"
+                                    autoCorrect={false}
+                                    className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900"
+                                  />
+                                </View>
+                              </View>
+                            ) : null}
+                          </View>
+                        );
+                      })}
+                    </View>
+
+                    <Pressable
+                      onPress={handleSaveWorkingHours}
+                      disabled={savingHours}
+                      className={
+                        savingHours
+                          ? "items-center rounded-xl bg-slate-300 py-3"
+                          : "items-center rounded-xl bg-slate-900 py-3"
+                      }
+                    >
+                      <Text className="text-sm font-semibold text-white">
+                        {savingHours ? "Guardando horario..." : "Guardar horario"}
+                      </Text>
+                    </Pressable>
+                  </View>
+
+                  {/* Gestión de servicios */}
+                  <View className="rounded-2xl border border-slate-200 bg-white p-4 gap-3">
+                    <View className="flex-row items-center justify-between">
+                      <Text className="text-sm font-semibold text-slate-900">
+                        {editingServiceId ? "Editar servicio" : "Añadir servicio"}
+                      </Text>
+                      {editingServiceId ? (
+                        <Pressable
+                          onPress={resetServiceForm}
+                          className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1"
+                        >
+                          <Text className="text-xs font-medium text-slate-700">
+                            Cancelar
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
+
+                    <TextInput
+                      value={svcName}
+                      onChangeText={setSvcName}
+                      placeholder="Nombre del servicio (obligatorio)"
+                      placeholderTextColor="#94a3b8"
+                      maxLength={120}
+                      className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900"
+                    />
+
+                    <View className="flex-row gap-2.5">
+                      <View className="flex-1 gap-1">
+                        <Text className="text-xs text-slate-500">
+                          Duración (min)
+                        </Text>
+                        <TextInput
+                          value={svcDuration}
+                          onChangeText={setSvcDuration}
+                          placeholder="30"
+                          placeholderTextColor="#94a3b8"
+                          keyboardType="number-pad"
+                          className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900"
+                        />
+                      </View>
+                      <View className="flex-1 gap-1">
+                        <Text className="text-xs text-slate-500">
+                          Precio (€)
+                        </Text>
+                        <TextInput
+                          value={svcPrice}
+                          onChangeText={setSvcPrice}
+                          placeholder="45,00"
+                          placeholderTextColor="#94a3b8"
+                          keyboardType="decimal-pad"
+                          className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900"
+                        />
+                      </View>
+                    </View>
+
+                    <TextInput
+                      value={svcDescription}
+                      onChangeText={setSvcDescription}
+                      placeholder="Descripción breve (opcional)"
+                      placeholderTextColor="#94a3b8"
+                      maxLength={500}
+                      multiline
+                      className="min-h-16 rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-900"
+                      style={{ textAlignVertical: "top" }}
+                    />
+
+                    <View className="flex-row items-center justify-between">
+                      <Text className="text-xs font-medium text-slate-700">
+                        Disponible para reservas
+                      </Text>
+                      <Pressable
+                        onPress={() => setSvcActive((prev) => !prev)}
+                        className={
+                          svcActive
+                            ? "rounded-full bg-emerald-100 px-3 py-1"
+                            : "rounded-full bg-slate-200 px-3 py-1"
+                        }
+                      >
+                        <Text
+                          className={
+                            svcActive
+                              ? "text-xs font-medium text-emerald-800"
+                              : "text-xs font-medium text-slate-700"
+                          }
+                        >
+                          {svcActive ? "Activo" : "Inactivo"}
+                        </Text>
+                      </Pressable>
+                    </View>
+
+                    <Pressable
+                      onPress={handleSubmitService}
+                      disabled={savingService}
+                      className={
+                        savingService
+                          ? "items-center rounded-xl bg-slate-300 py-3"
+                          : "items-center rounded-xl bg-slate-900 py-3"
+                      }
+                    >
+                      <Text className="text-sm font-semibold text-white">
+                        {savingService
+                          ? "Guardando servicio..."
+                          : editingServiceId
+                            ? "Guardar cambios"
+                            : "Crear servicio"}
+                      </Text>
+                    </Pressable>
+                  </View>
+
+                  <View className="gap-2.5">
+                    <Text className="text-xs font-semibold uppercase tracking-wide text-slate-500 pt-1">
+                      {`Servicios configurados (${services.length})`}
+                    </Text>
+
+                    {services.length === 0 ? (
+                      <View className="rounded-2xl border border-slate-200 bg-white p-5 items-center">
+                        <Text className="text-sm text-slate-500">
+                          No hay servicios registrados todavía.
+                        </Text>
+                      </View>
+                    ) : (
+                      services.map((svc) => {
+                        const isBusy = busyId === svc.id;
+                        return (
+                          <View
+                            key={svc.id}
+                            className="rounded-2xl border border-slate-200 bg-white p-4 gap-2"
+                          >
+                            <View className="flex-row items-center justify-between gap-2">
+                              <Text className="text-sm font-semibold text-slate-900 flex-1">
+                                {svc.name}
+                              </Text>
+                              <View
+                                className={
+                                  svc.isActive
+                                    ? "rounded-full bg-emerald-100 px-2.5 py-0.5"
+                                    : "rounded-full bg-slate-200 px-2.5 py-0.5"
+                                }
+                              >
+                                <Text
+                                  className={
+                                    svc.isActive
+                                      ? "text-xs font-medium text-emerald-800"
+                                      : "text-xs font-medium text-slate-600"
+                                  }
+                                >
+                                  {svc.isActive ? "Activo" : "Inactivo"}
+                                </Text>
+                              </View>
+                            </View>
+
+                            <Text className="text-xs font-medium text-slate-600">
+                              {`${svc.durationMinutes} min · ${formatPriceEur(svc.priceEur)}`}
+                            </Text>
+
+                            {svc.description ? (
+                              <Text className="text-xs text-slate-500">
+                                {svc.description}
+                              </Text>
+                            ) : null}
+
+                            <View className="flex-row flex-wrap items-center gap-2 pt-1">
+                              <Pressable
+                                onPress={() => startEditService(svc)}
+                                disabled={isBusy}
+                                className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5"
+                              >
+                                <Text className="text-xs font-medium text-slate-800">
+                                  Editar
+                                </Text>
+                              </Pressable>
+
+                              <Pressable
+                                onPress={() => void handleToggleServiceActive(svc)}
+                                disabled={isBusy}
+                                className={
+                                  svc.isActive
+                                    ? "rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5"
+                                    : "rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5"
+                                }
+                              >
+                                <Text
+                                  className={
+                                    svc.isActive
+                                      ? "text-xs font-medium text-amber-800"
+                                      : "text-xs font-medium text-emerald-800"
+                                  }
+                                >
+                                  {isBusy
+                                    ? "Actualizando..."
+                                    : svc.isActive
+                                      ? "Desactivar"
+                                      : "Activar"}
+                                </Text>
+                              </Pressable>
+
+                              <Pressable
+                                onPress={() => confirmDeleteService(svc)}
+                                disabled={isBusy}
+                                className="rounded-lg border border-red-200 bg-red-50 px-3 py-1.5"
+                              >
+                                <Text className="text-xs font-medium text-red-700">
+                                  Eliminar
+                                </Text>
+                              </Pressable>
+                            </View>
+                          </View>
+                        );
+                      })
+                    )}
+                  </View>
+                </>
               )}
             </ScrollView>
           </View>
@@ -1451,13 +2065,13 @@ export default function AdminScreen() {
                 <Text className="text-xs font-semibold uppercase tracking-wide text-slate-500">
                   1. Servicio
                 </Text>
-                {services.length === 0 ? (
+                {activeServices.length === 0 ? (
                   <Text className="text-xs text-slate-500">
-                    No hay servicios configurados en este negocio.
+                    No hay servicios activos configurados en Config.
                   </Text>
                 ) : (
                   <View className="flex-row flex-wrap gap-2">
-                    {services.map((svc) => {
+                    {activeServices.map((svc) => {
                       const selected = manualServiceId === svc.id;
                       return (
                         <Pressable
@@ -1476,7 +2090,7 @@ export default function AdminScreen() {
                                 : "text-xs font-medium text-slate-700"
                             }
                           >
-                            {`${svc.name} (${svc.durationMinutes}m)`}
+                            {`${svc.name} (${svc.durationMinutes}m · ${formatPriceEur(svc.priceEur)})`}
                           </Text>
                         </Pressable>
                       );

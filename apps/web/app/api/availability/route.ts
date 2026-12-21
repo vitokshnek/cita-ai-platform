@@ -34,7 +34,10 @@ export async function GET(request: Request) {
     );
   }
 
-  const availability = await loadDayAvailability(supabase, parsed.data);
+  const availability = await loadDayAvailability(supabase, {
+    ...parsed.data,
+    requireActiveService: true,
+  });
   if (!availability.ok) {
     return Response.json(
       { ok: false, error: availability.message },

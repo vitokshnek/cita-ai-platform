@@ -118,6 +118,9 @@ type ServiceSummary = {
   id: string;
   name: string;
   duration_minutes: number;
+  price_eur: number;
+  description: string | null;
+  is_active: boolean;
 };
 
 type PromptContext = {
@@ -398,6 +401,7 @@ export async function POST(request: Request) {
               businessId,
               serviceId,
               date,
+              requireActiveService: true,
             });
             if (!availability.ok) {
               return { ok: false as const, message: availability.message };
@@ -471,6 +475,7 @@ export async function POST(request: Request) {
               businessId,
               serviceId,
               date,
+              requireActiveService: true,
             });
             if (!availability.ok) {
               return { ok: false as const, message: availability.message };
@@ -946,7 +951,7 @@ async function loadPromptContext(
         .maybeSingle(),
       supabase
         .from("services")
-        .select("id, name, duration_minutes")
+        .select("id, name, duration_minutes, price_eur, description, is_active")
         .eq("business_id", businessId)
         .order("name", { ascending: true }),
     ]);
@@ -968,13 +973,15 @@ async function loadPromptContext(
     servicesById[service.id] = service.name;
   }
 
+  const activeServices = serviceList.filter((service) => service.is_active);
+
   return {
     businessId,
     timeZone,
     todayDate,
     todayWeekday,
     workingHoursText: formatWorkingHours(business?.working_hours),
-    servicesText: formatServices(serviceList),
+    servicesText: formatServices(activeServices),
     servicesById,
   };
 }
@@ -1040,14 +1047,17 @@ function formatWorkingHours(workingHours: unknown): string {
 
 function formatServices(services: ServiceSummary[]): string {
   if (services.length === 0) {
-    return "No hay servicios configurados en la tabla services.";
+    return "No hay servicios activos configurados en la tabla services.";
   }
 
   return services
-    .map(
-      (service) =>
-        `- ${service.name} | duración: ${service.duration_minutes} min | serviceId interno: ${service.id}`,
-    )
+    .map((service) => {
+      const price = Number(service.price_eur).toFixed(2);
+      const desc = service.description?.trim()
+        ? ` | detalle: ${service.description.trim()}`
+        : "";
+      return `- ${service.name} | duración: ${service.duration_minutes} min | precio: ${price} €${desc} | serviceId interno: ${service.id}`;
+    })
     .join("\n");
 }
 

@@ -149,6 +149,7 @@ export async function loadDayAvailability(
     serviceId: string;
     date: string;
     excludeAppointmentId?: string;
+    requireActiveService?: boolean;
     now?: Date;
   },
 ): Promise<DayAvailabilityResult> {
@@ -161,7 +162,7 @@ export async function loadDayAvailability(
         .maybeSingle(),
       supabase
         .from("services")
-        .select("name, duration_minutes")
+        .select("name, duration_minutes, is_active")
         .eq("id", input.serviceId)
         .eq("business_id", input.businessId)
         .maybeSingle(),
@@ -187,6 +188,13 @@ export async function loadDayAvailability(
       ok: false,
       code: "not_found",
       message: "No encuentro ese servicio en el negocio.",
+    };
+  }
+  if (input.requireActiveService && !service.is_active) {
+    return {
+      ok: false,
+      code: "not_found",
+      message: "Este servicio está desactivado y no admite nuevas reservas.",
     };
   }
 

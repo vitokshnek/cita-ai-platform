@@ -2,10 +2,35 @@ import * as SecureStore from "expo-secure-store";
 import { getApiBaseUrl, getBusinessId } from "./chatApi";
 import type { PushPlatform } from "./pushNotifications";
 
+export type Weekday =
+  | "monday"
+  | "tuesday"
+  | "wednesday"
+  | "thursday"
+  | "friday"
+  | "saturday"
+  | "sunday";
+
+export type DayWorkingHours =
+  | { closed: true }
+  | { closed: false; open: string; close: string };
+
+export type WeekWorkingHours = Record<Weekday, DayWorkingHours>;
+
+export interface BusinessSettingsResult {
+  businessName: string;
+  timeZone: string;
+  workingHours: WeekWorkingHours;
+}
+
 export interface AdminService {
   id: string;
   name: string;
   durationMinutes: number;
+  priceEur: number;
+  description: string | null;
+  isActive: boolean;
+  createdAt?: string;
 }
 
 export interface AdminAppointment {
@@ -499,6 +524,134 @@ export async function deleteScheduleBlock(blockId: string): Promise<void> {
   const id = encodeURIComponent(blockId);
   await requestJson<{ ok: boolean }>(
     `/api/schedule-blocks?businessId=${businessId}&id=${id}`,
+    {
+      method: "DELETE",
+    },
+  );
+}
+
+export async function fetchBusinessSettings(): Promise<BusinessSettingsResult> {
+  const businessId = encodeURIComponent(getBusinessId());
+  const data = await requestJson<{
+    ok: boolean;
+    businessName: string;
+    timeZone: string;
+    workingHours: WeekWorkingHours;
+  }>(`/api/business-settings?businessId=${businessId}`);
+
+  return {
+    businessName: data.businessName,
+    timeZone: data.timeZone,
+    workingHours: data.workingHours,
+  };
+}
+
+export async function updateWorkingHours(
+  workingHours: WeekWorkingHours,
+): Promise<BusinessSettingsResult> {
+  const data = await requestJson<{
+    ok: boolean;
+    businessName: string;
+    timeZone: string;
+    workingHours: WeekWorkingHours;
+  }>("/api/business-settings", {
+    method: "PATCH",
+    body: {
+      businessId: getBusinessId(),
+      workingHours,
+    },
+  });
+
+  return {
+    businessName: data.businessName,
+    timeZone: data.timeZone,
+    workingHours: data.workingHours,
+  };
+}
+
+export async function fetchAdminServices(): Promise<AdminService[]> {
+  const businessId = encodeURIComponent(getBusinessId());
+  const data = await requestJson<{
+    ok: boolean;
+    services?: AdminService[];
+  }>(`/api/services?businessId=${businessId}`);
+
+  return data.services ?? [];
+}
+
+export async function createAdminService(input: {
+  name: string;
+  durationMinutes: number;
+  priceEur: number;
+  description?: string | null;
+  isActive: boolean;
+}): Promise<AdminService> {
+  const data = await requestJson<{
+    ok: boolean;
+    service?: AdminService;
+  }>("/api/services", {
+    method: "POST",
+    body: {
+      businessId: getBusinessId(),
+      name: input.name.trim(),
+      durationMinutes: input.durationMinutes,
+      priceEur: input.priceEur,
+      description: input.description?.trim() || null,
+      isActive: input.isActive,
+    },
+  });
+
+  if (!data.service) {
+    throw new Error("No se recibió el servicio creado desde el servidor.");
+  }
+
+  return data.service;
+}
+
+export async function updateAdminService(
+  serviceId: string,
+  input: {
+    name?: string;
+    durationMinutes?: number;
+    priceEur?: number;
+    description?: string | null;
+    isActive?: boolean;
+  },
+): Promise<AdminService> {
+  const body: Record<string, unknown> = {
+    businessId: getBusinessId(),
+    serviceId,
+  };
+  if (input.name !== undefined) body.name = input.name.trim();
+  if (input.durationMinutes !== undefined) {
+    body.durationMinutes = input.durationMinutes;
+  }
+  if (input.priceEur !== undefined) body.priceEur = input.priceEur;
+  if (input.description !== undefined) {
+    body.description = input.description?.trim() || null;
+  }
+  if (input.isActive !== undefined) body.isActive = input.isActive;
+
+  const data = await requestJson<{
+    ok: boolean;
+    service?: AdminService;
+  }>("/api/services", {
+    method: "PATCH",
+    body,
+  });
+
+  if (!data.service) {
+    throw new Error("No se recibió el servicio actualizado desde el servidor.");
+  }
+
+  return data.service;
+}
+
+export async function deleteAdminService(serviceId: string): Promise<void> {
+  const businessId = encodeURIComponent(getBusinessId());
+  const id = encodeURIComponent(serviceId);
+  await requestJson<{ ok: boolean }>(
+    `/api/services?businessId=${businessId}&id=${id}`,
     {
       method: "DELETE",
     },
