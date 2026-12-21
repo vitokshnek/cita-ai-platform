@@ -48,6 +48,7 @@ export default function AdminPage() {
   const [agendaError, setAgendaError] = useState<string | null>(null);
   const [showCancelled, setShowCancelled] = useState(false);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const [anonymizingId, setAnonymizingId] = useState<string | null>(null);
 
   const [chunks, setChunks] = useState<KnowledgeChunk[]>([]);
   const [knowledgeLoading, setKnowledgeLoading] = useState(false);
@@ -282,6 +283,52 @@ export default function AdminPage() {
       );
     } finally {
       setCancellingId(null);
+    }
+  }
+
+  async function handleAnonymizeAppointment(appt: AppointmentItem) {
+    const trimmedBusinessId = businessId.trim();
+    if (!UUID_REGEX.test(trimmedBusinessId) || anonymizingId) return;
+
+    const confirmed = window.confirm(
+      `¿Anonimizar los datos personales de "${appt.customerName}"? Esta acción elimina nombre, teléfono y notas de forma irreversible (y cancela la cita si sigue confirmada y es futura).`,
+    );
+    if (!confirmed) return;
+
+    setAnonymizingId(appt.id);
+    setAgendaError(null);
+    try {
+      const res = await fetch("/api/appointments", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          businessId: trimmedBusinessId,
+          appointmentId: appt.id,
+          action: "anonymize",
+        }),
+      });
+
+      if (res.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        error?: string;
+      } | null;
+
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || "No se pudo anonimizar la cita.");
+      }
+
+      await loadAppointments(trimmedBusinessId);
+    } catch (err) {
+      setAgendaError(
+        err instanceof Error ? err.message : "No se pudo anonimizar la cita.",
+      );
+    } finally {
+      setAnonymizingId(null);
     }
   }
 
@@ -845,26 +892,61 @@ export default function AdminPage() {
                       )}
                     </div>
 
-                    {isConfirmed && (
-                      <button
-                        type="button"
-                        onClick={() => void handleCancelAppointment(appt.id)}
-                        disabled={cancellingId === appt.id}
-                        style={{
-                          fontSize: "12px",
-                          padding: "6px 10px",
-                          borderRadius: "8px",
-                          border: "1px solid #fecaca",
-                          backgroundColor: "#fef2f2",
-                          color: "#b91c1c",
-                          cursor:
-                            cancellingId === appt.id ? "wait" : "pointer",
-                          whiteSpace: "nowrap",
-                        }}
-                      >
-                        {cancellingId === appt.id ? "..." : "Cancelar"}
-                      </button>
-                    )}
+                    <div
+                      style={{
+                        display: "flex",
+                        gap: "6px",
+                        flexWrap: "wrap",
+                        justifyContent: "flex-end",
+                      }}
+                    >
+                      {isConfirmed && (
+                        <button
+                          type="button"
+                          onClick={() => void handleCancelAppointment(appt.id)}
+                          disabled={
+                            cancellingId === appt.id || anonymizingId === appt.id
+                          }
+                          style={{
+                            fontSize: "12px",
+                            padding: "6px 10px",
+                            borderRadius: "8px",
+                            border: "1px solid #fecaca",
+                            backgroundColor: "#fef2f2",
+                            color: "#b91c1c",
+                            cursor:
+                              cancellingId === appt.id ? "wait" : "pointer",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {cancellingId === appt.id ? "..." : "Cancelar"}
+                        </button>
+                      )}
+                      {(appt.customerName !== "Cliente anonimizado" ||
+                        Boolean(appt.customerPhone) ||
+                        Boolean(appt.notes)) && (
+                        <button
+                          type="button"
+                          onClick={() => void handleAnonymizeAppointment(appt)}
+                          disabled={
+                            cancellingId === appt.id || anonymizingId === appt.id
+                          }
+                          style={{
+                            fontSize: "12px",
+                            padding: "6px 10px",
+                            borderRadius: "8px",
+                            border: "1px solid #cbd5e1",
+                            backgroundColor: "#f8fafc",
+                            color: "#334155",
+                            cursor:
+                              anonymizingId === appt.id ? "wait" : "pointer",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {anonymizingId === appt.id ? "..." : "Anonimizar"}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 );
               })}

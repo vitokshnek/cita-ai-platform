@@ -12,11 +12,26 @@ export const runtime = "nodejs";
 
 const businessIdSchema = z.string().uuid();
 
-const cancelRequestSchema = z.object({
-  businessId: z.string().uuid(),
-  appointmentId: z.string().uuid(),
-  status: z.enum(["cancelled"]),
-});
+const cancelRequestSchema = z
+  .object({
+    businessId: z.string().uuid(),
+    appointmentId: z.string().uuid(),
+    status: z.enum(["cancelled"]),
+  })
+  .strict();
+
+const anonymizeRequestSchema = z
+  .object({
+    businessId: z.string().uuid(),
+    appointmentId: z.string().uuid(),
+    action: z.literal("anonymize"),
+  })
+  .strict();
+
+const patchAppointmentSchema = z.union([
+  cancelRequestSchema,
+  anonymizeRequestSchema,
+]);
 
 function normalizeAndValidateManualPhone(raw: string): string | null {
   const trimmed = raw.trim();
@@ -288,15 +303,15 @@ export async function PATCH(request: Request) {
   const unauthorized = requireAdmin(request);
   if (unauthorized) return unauthorized;
 
-  const parsed = cancelRequestSchema.safeParse(await request.json().catch(() => null));
+  const parsed = patchAppointmentSchema.safeParse(
+    await request.json().catch(() => null),
+  );
   if (!parsed.success) {
     return Response.json(
       { ok: false, error: "Datos inválidos para actualizar la cita." },
       { status: 400 },
     );
   }
-
-  const { businessId, appointmentId, status } = parsed.data;
 
   let supabase;
   try {
@@ -308,6 +323,72 @@ export async function PATCH(request: Request) {
       { status: 500 },
     );
   }
+
+  if ("action" in parsed.data && parsed.data.action === "anonymize") {
+    const { businessId, appointmentId } = parsed.data;
+
+    const { data: existing, error: selectError } = await supabase
+      .from("appointments")
+      .select("id, status, ends_at")
+      .eq("id", appointmentId)
+      .eq("business_id", businessId)
+      .maybeSingle();
+
+    if (selectError) {
+      console.error("[/api/appointments] PATCH anonymize select error:", selectError);
+      return Response.json(
+        { ok: false, error: "No se pudo consultar la cita." },
+        { status: 500 },
+      );
+    }
+
+    if (!existing) {
+      return Response.json(
+        { ok: false, error: "La cita no existe." },
+        { status: 404 },
+      );
+    }
+
+    const cancelIfFuture =
+      existing.status === "confirmed" &&
+      new Date(existing.ends_at).getTime() > Date.now();
+
+    const { data: updated, error: updateError } = await supabase
+      .from("appointments")
+      .update({
+        customer_name: "Cliente anonimizado",
+        customer_phone: null,
+        notes: null,
+        ...(cancelIfFuture ? { status: "cancelled" as const } : {}),
+      })
+      .eq("id", appointmentId)
+      .eq("business_id", businessId)
+      .select("id, status, customer_name, customer_phone, notes")
+      .single();
+
+    if (updateError || !updated) {
+      console.error("[/api/appointments] PATCH anonymize update error:", updateError);
+      return Response.json(
+        { ok: false, error: "No se pudo anonimizar la cita." },
+        { status: 500 },
+      );
+    }
+
+    return Response.json({
+      ok: true,
+      appointment: {
+        id: updated.id,
+        status: updated.status,
+        customerName: updated.customer_name,
+        customerPhone: updated.customer_phone,
+        notes: updated.notes,
+      },
+    });
+  }
+
+  const { businessId, appointmentId, status } = parsed.data as z.infer<
+    typeof cancelRequestSchema
+  >;
 
   const { data, error } = await supabase
     .from("appointments")

@@ -453,6 +453,27 @@ export type Database = {
         };
         Relationships: [];
       };
+      rate_limits: {
+        Row: {
+          bucket_key: string;
+          window_started_at: string;
+          request_count: number;
+          updated_at: string;
+        };
+        Insert: {
+          bucket_key: string;
+          window_started_at?: string;
+          request_count?: number;
+          updated_at?: string;
+        };
+        Update: {
+          bucket_key?: string;
+          window_started_at?: string;
+          request_count?: number;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
       knowledge_chunks: {
         Row: {
           id: string;
@@ -519,6 +540,18 @@ export type Database = {
           business_id: string;
           content: string;
           similarity: number;
+        }[];
+      };
+      consume_rate_limit: {
+        Args: {
+          p_key: string;
+          p_limit: number;
+          p_window_seconds: number;
+        };
+        Returns: {
+          allowed: boolean;
+          current_count: number;
+          reset_at: string;
         }[];
       };
     };

@@ -20,6 +20,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import {
   addKnowledgeChunk,
   AdminUnauthorizedError,
+  anonymizeAdminAppointment,
   cancelAdminAppointment,
   createAdminService,
   createManualAppointment,
@@ -204,6 +205,7 @@ export default function AdminScreen() {
   const [loadingData, setLoadingData] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [anonymizingId, setAnonymizingId] = useState<string | null>(null);
 
   const [newChunkText, setNewChunkText] = useState("");
   const [savingChunk, setSavingChunk] = useState(false);
@@ -889,6 +891,52 @@ export default function AdminScreen() {
     );
   };
 
+  const confirmAnonymizeAppointment = (item: AdminAppointment) => {
+    const futureConfirmed =
+      item.status === "confirmed" && item.date >= todayDate;
+    Alert.alert(
+      "Anonimizar datos (RGPD)",
+      futureConfirmed
+        ? `Se borrarán nombre, teléfono y notas de ${item.customerName} de forma irreversible y la cita pasará a cancelada. ¿Continuar?`
+        : `Se borrarán nombre, teléfono y notas de ${item.customerName} de forma irreversible. ¿Continuar?`,
+      [
+        { text: "Volver", style: "cancel" },
+        {
+          text: "Anonimizar",
+          style: "destructive",
+          onPress: () => {
+            void (async () => {
+              setAnonymizingId(item.id);
+              setErrorText(null);
+              setNoticeText(null);
+              try {
+                const updated = await anonymizeAdminAppointment(item.id);
+                setAppointments((prev) =>
+                  prev.map((row) =>
+                    row.id === item.id
+                      ? {
+                          ...row,
+                          customerName: updated.customerName,
+                          customerPhone: null,
+                          notes: null,
+                          status: updated.status,
+                        }
+                      : row,
+                  ),
+                );
+                setNoticeText("Datos de la cita anonimizados.");
+              } catch (error) {
+                handleError(error, "No se pudo anonimizar la cita.");
+              } finally {
+                setAnonymizingId(null);
+              }
+            })();
+          },
+        },
+      ],
+    );
+  };
+
   const handleAddChunk = async () => {
     const trimmed = newChunkText.trim();
     if (!trimmed || savingChunk) return;
@@ -1305,6 +1353,11 @@ export default function AdminScreen() {
                           const isConfirmed = item.status === "confirmed";
                           const isToday = item.date === todayDate && isConfirmed;
                           const isBusy = busyId === item.id;
+                          const isAnonymizing = anonymizingId === item.id;
+                          const isAnonymized =
+                            item.customerName === "Cliente anonimizado" &&
+                            !item.customerPhone &&
+                            !item.notes;
 
                           return (
                             <View
@@ -1392,13 +1445,29 @@ export default function AdminScreen() {
                                     onPress={() =>
                                       confirmCancelAppointment(item)
                                     }
-                                    disabled={isBusy}
+                                    disabled={isBusy || isAnonymizing}
                                     className="rounded-lg border border-red-200 bg-red-50 px-3 py-1.5"
                                   >
                                     <Text className="text-xs font-medium text-red-700">
                                       {isBusy
                                         ? "Cancelando..."
                                         : "Cancelar cita"}
+                                    </Text>
+                                  </Pressable>
+                                ) : null}
+
+                                {!isAnonymized ? (
+                                  <Pressable
+                                    onPress={() =>
+                                      confirmAnonymizeAppointment(item)
+                                    }
+                                    disabled={isBusy || isAnonymizing}
+                                    className="rounded-lg border border-slate-300 bg-slate-100 px-3 py-1.5"
+                                  >
+                                    <Text className="text-xs font-medium text-slate-700">
+                                      {isAnonymizing
+                                        ? "Anonimizando..."
+                                        : "Anonimizar"}
                                     </Text>
                                   </Pressable>
                                 ) : null}

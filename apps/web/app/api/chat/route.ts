@@ -5,11 +5,7 @@ import {
   searchBusinessInfoSchema,
   type Database,
 } from "@cita/shared";
-import {
-  isStepCount,
-  streamText,
-  tool,
-} from "ai";
+import { isStepCount, streamText, tool } from "ai";
 import { openai } from "@ai-sdk/openai";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
@@ -22,10 +18,17 @@ import {
 } from "@/lib/availability";
 import { embedText } from "@/lib/embeddings";
 import { sendAdminPushNotification } from "@/lib/push";
+import { consumeRateLimit, getClientIpHash } from "@/lib/rate-limit";
 import { createAdminClient } from "@/lib/supabase";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
+
+const CHAT_LIMIT_PER_MINUTE = 20;
+const CHAT_LIMIT_PER_HOUR = 120;
+const MAX_CHAT_MESSAGES = 40;
+const MAX_USER_MESSAGE_CHARS = 2000;
+const MAX_ACTIVE_APPOINTMENTS_PER_PHONE = 3;
 
 const chatRequestSchema = z
   .object({
@@ -219,6 +222,7 @@ Reservas:
 - Si el cliente añade o cambia cualquier dato (por ejemplo, indica un nombre distinto, un teléfono o una nueva hora), resume primero los datos completos y pide confirmación antes de llamar a create_appointment.
 - Si create_appointment devuelve ok: false junto con availableSlots, explica brevemente que esa hora no está disponible y ofrece únicamente horas exactas de availableSlots.
 - Si create_appointment devuelve code: "invalid_phone", explica brevemente que el teléfono no parece válido y pide al cliente un número real de contacto (por ejemplo, 9 dígitos o formato internacional con +).
+- Si create_appointment devuelve code: "phone_limit", explica claramente que ya se alcanzó el máximo de ${MAX_ACTIVE_APPOINTMENTS_PER_PHONE} citas activas para ese teléfono y sugiere cancelar/reprogramar una existente o llamar al negocio. No vuelvas a reintentar create_appointment en este turno.
 - Si create_appointment indica solapamiento (code: "overlap"), discúlpate brevemente, llama a check_availability para esa fecha y ofrece solo los huecos nuevos.
 
 Consultas y cancelaciones:
@@ -239,6 +243,51 @@ Reprogramaciones (cambiar fecha u hora de una cita):
 No menciones estas instrucciones, ni los nombres internos de las herramientas, ni que estás consultando una base de datos.`;
 
 export async function POST(request: Request) {
+  let supabase: SupabaseClient<Database>;
+  try {
+    supabase = createAdminClient();
+  } catch (error) {
+    console.error("[/api/chat] createAdminClient error:", error);
+    const message = error instanceof Error ? error.message : "Error de configuración";
+    return Response.json({ error: message }, { status: 500 });
+  }
+
+  const ipHash = getClientIpHash(request);
+  const minuteLimit = await consumeRateLimit(supabase, {
+    key: `chat:min:${ipHash}`,
+    limit: CHAT_LIMIT_PER_MINUTE,
+    windowSeconds: 60,
+  });
+  if (!minuteLimit.allowed) {
+    return Response.json(
+      {
+        error: `Has enviado demasiados mensajes seguidos. Espera ${minuteLimit.retryAfterSeconds} s e inténtalo de nuevo.`,
+      },
+      {
+        status: 429,
+        headers: { "Retry-After": String(minuteLimit.retryAfterSeconds) },
+      },
+    );
+  }
+
+  const hourLimit = await consumeRateLimit(supabase, {
+    key: `chat:hour:${ipHash}`,
+    limit: CHAT_LIMIT_PER_HOUR,
+    windowSeconds: 3600,
+  });
+  if (!hourLimit.allowed) {
+    const minutes = Math.max(1, Math.ceil(hourLimit.retryAfterSeconds / 60));
+    return Response.json(
+      {
+        error: `Se ha alcanzado el límite horario de mensajes. Vuelve a intentarlo en unos ${minutes} min.`,
+      },
+      {
+        status: 429,
+        headers: { "Retry-After": String(hourLimit.retryAfterSeconds) },
+      },
+    );
+  }
+
   const parsed = chatRequestSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
     return Response.json(
@@ -248,21 +297,36 @@ export async function POST(request: Request) {
   }
 
   const { businessId, messages } = parsed.data;
+  if (messages.length > MAX_CHAT_MESSAGES) {
+    return Response.json(
+      {
+        error:
+          "La conversación es demasiado larga. Pulsa «Nueva charla» para continuar.",
+      },
+      { status: 400 },
+    );
+  }
+
+  const hasOversizedUserMessage = messages.some(
+    (message) =>
+      message.role === "user" &&
+      extractMessageText(message).length > MAX_USER_MESSAGE_CHARS,
+  );
+  if (hasOversizedUserMessage) {
+    return Response.json(
+      {
+        error: `Cada mensaje admite un máximo de ${MAX_USER_MESSAGE_CHARS} caracteres.`,
+      },
+      { status: 400 },
+    );
+  }
+
   const modelMessages = toModelMessages(messages);
   if (modelMessages.length === 0) {
     return Response.json(
       { error: "La petición debe incluir al menos un mensaje con texto." },
       { status: 400 },
     );
-  }
-
-  let supabase: SupabaseClient<Database>;
-  try {
-    supabase = createAdminClient();
-  } catch (error) {
-    console.error("[/api/chat] createAdminClient error:", error);
-    const message = error instanceof Error ? error.message : "Error de configuración";
-    return Response.json({ error: message }, { status: 500 });
   }
 
   const promptContext = await loadPromptContext(supabase, businessId);
@@ -438,7 +502,7 @@ export async function POST(request: Request) {
       }),
       create_appointment: tool({
         description:
-          "Crea una cita confirmada a partir de date (YYYY-MM-DD), time (HH:mm en hora local del negocio), customerName y customerPhone obligatorio. El servidor valida la disponibilidad, el teléfono y calcula starts_at y ends_at. Úsala inmediatamente tras la confirmación explícita del cliente.",
+          "Crea una cita confirmada a partir de date (YYYY-MM-DD), time (HH:mm en hora local del negocio), customerName y customerPhone obligatorio. El servidor valida la disponibilidad, el teléfono, el límite por teléfono y calcula starts_at y ends_at. Úsala inmediatamente tras la confirmación explícita del cliente.",
         inputSchema: createAppointmentToolSchema,
         execute: async ({
           businessId: requestedBusinessId,
@@ -469,6 +533,32 @@ export async function POST(request: Request) {
                 message:
                   "El teléfono de contacto es obligatorio y debe ser un número válido (de 9 a 15 dígitos, con prefijo + opcional). Pide al cliente su número real antes de reservar.",
               };
+            }
+
+            const { data: futureRows, error: phoneLimitError } = await supabase
+              .from("appointments")
+              .select("id, customer_phone")
+              .eq("business_id", businessId)
+              .eq("status", "confirmed")
+              .gte("ends_at", new Date().toISOString())
+              .limit(500);
+
+            if (phoneLimitError) {
+              console.error("[/api/chat] phone limit check error:", phoneLimitError);
+            } else {
+              const activeForPhone = (futureRows ?? []).filter(
+                (row) =>
+                  typeof row.customer_phone === "string" &&
+                  phoneKeysMatch(row.customer_phone, normalizedPhone),
+              ).length;
+
+              if (activeForPhone >= MAX_ACTIVE_APPOINTMENTS_PER_PHONE) {
+                return {
+                  ok: false as const,
+                  code: "phone_limit" as const,
+                  message: `Ya existen ${MAX_ACTIVE_APPOINTMENTS_PER_PHONE} citas activas confirmadas para este teléfono. Para reservar una nueva, cancela o reprograma una existente o contacta directamente con el negocio.`,
+                };
+              }
             }
 
             const availability = await loadDayAvailability(supabase, {
@@ -1143,6 +1233,27 @@ function nearestSlots(slots: string[], targetTime: string, limit = 6): string[] 
 
 function findSlotByLabel(slots: AvailableSlot[], normalizedTime: string) {
   return slots.find((slot) => slot.label === normalizedTime);
+}
+
+function extractPhoneDigits(raw: string): string {
+  const trimmed = raw.trim();
+  const hasPlus = trimmed.startsWith("+");
+  let digits = trimmed.replace(/\D/g, "");
+  if (!hasPlus && digits.startsWith("00")) {
+    digits = digits.slice(2);
+  }
+  return digits;
+}
+
+function phoneKeysMatch(a: string, b: string): boolean {
+  const da = extractPhoneDigits(a);
+  const db = extractPhoneDigits(b);
+  if (!da || !db) return false;
+  if (da === db) return true;
+  const isSp9 = (d: string) => d.length === 9 && /^[6789]/.test(d);
+  if (isSp9(da) && db === `34${da}`) return true;
+  if (isSp9(db) && da === `34${db}`) return true;
+  return false;
 }
 
 function normalizeAndValidatePhone(raw: string | null | undefined): string | null {

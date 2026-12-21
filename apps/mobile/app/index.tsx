@@ -5,24 +5,27 @@ import {
   ActivityIndicator,
   FlatList,
   KeyboardAvoidingView,
+  Linking,
+  Modal,
   Platform,
   Pressable,
+  ScrollView,
   Text,
   TextInput,
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { sendChatMessage, type ChatMessage } from "../lib/chatApi";
+import { getApiBaseUrl, sendChatMessage, type ChatMessage } from "../lib/chatApi";
 
 const WELCOME_MESSAGE: ChatMessage = {
   id: "welcome",
   role: "assistant",
-  text: "Hola, soy el asistente de Cl\u00ednica Dental Vel\u00e1zquez. Puedo responder tus dudas sobre servicios, precios y horarios, o ayudarte a reservar, cambiar o cancelar una cita.",
+  text: "Hola, soy el asistente de Clínica Dental Velázquez. Puedo responder tus dudas sobre servicios, precios y horarios, o ayudarte a reservar, cambiar o cancelar una cita.",
   isGreeting: true,
 };
 
 const QUICK_PROMPTS = [
-  "\u00bfQu\u00e9 servicios y precios ten\u00e9is?",
+  "¿Qué servicios y precios tenéis?",
   "Quiero pedir una cita",
   "Quiero cambiar o cancelar mi cita",
 ];
@@ -37,6 +40,7 @@ export default function HomeScreen() {
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const [privacyOpen, setPrivacyOpen] = useState(false);
   const listRef = useRef<FlatList<ChatMessage>>(null);
 
   const handleReset = () => {
@@ -74,12 +78,20 @@ export default function HomeScreen() {
       const message =
         error instanceof Error
           ? error.message
-          : "Error de conexi\u00f3n con el servidor.";
+          : "Error de conexión con el servidor.";
       setErrorText(message);
       setMessages(messages);
       setInput(text);
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleOpenWebPrivacy = async () => {
+    try {
+      await Linking.openURL(`${getApiBaseUrl()}/privacidad`);
+    } catch {
+      // If browser cannot be opened, summary remains visible in modal
     }
   };
 
@@ -96,7 +108,7 @@ export default function HomeScreen() {
         <View className="flex-row items-center justify-between border-b border-slate-200 bg-white px-4 py-3">
           <View className="flex-1 pr-2">
             <Text className="text-base font-semibold text-slate-900">
-              {"Cl\u00ednica Dental Vel\u00e1zquez"}
+              Clínica Dental Velázquez
             </Text>
             <Text className="text-xs text-slate-500">Asistente virtual 24/7</Text>
           </View>
@@ -188,6 +200,7 @@ export default function HomeScreen() {
             placeholder="Escribe tu mensaje..."
             placeholderTextColor="#94a3b8"
             multiline
+            maxLength={2000}
             editable={!isLoading}
             className="max-h-28 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900"
           />
@@ -203,7 +216,80 @@ export default function HomeScreen() {
             <Text className="text-sm font-semibold text-white">Enviar</Text>
           </Pressable>
         </View>
+
+        <View className="flex-row flex-wrap items-center justify-center gap-1 border-t border-slate-100 bg-slate-50 px-3 py-1.5">
+          <Text className="text-xs text-slate-500">
+            Nombre y teléfono solo para gestionar tu cita.
+          </Text>
+          <Pressable onPress={() => setPrivacyOpen(true)}>
+            <Text className="text-xs font-semibold text-slate-700 underline">
+              Privacidad (RGPD)
+            </Text>
+          </Pressable>
+        </View>
       </KeyboardAvoidingView>
+
+      <Modal
+        visible={privacyOpen}
+        animationType="slide"
+        onRequestClose={() => setPrivacyOpen(false)}
+      >
+        <SafeAreaView style={{ flex: 1, backgroundColor: "#f8fafc" }}>
+          <View className="flex-row items-center justify-between border-b border-slate-200 bg-white px-4 py-3">
+            <Text className="text-base font-semibold text-slate-900">
+              Privacidad y RGPD
+            </Text>
+            <Pressable
+              onPress={() => setPrivacyOpen(false)}
+              className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5"
+            >
+              <Text className="text-xs font-medium text-slate-700">Cerrar</Text>
+            </Pressable>
+          </View>
+
+          <ScrollView contentContainerStyle={{ padding: 16, gap: 12 }}>
+            <View className="rounded-xl border border-amber-200 bg-amber-50 p-3">
+              <Text className="text-xs text-amber-900">
+                Información base adaptable por cada negocio: en uso comercial se
+                completan razón social, NIF y correo del responsable.
+              </Text>
+            </View>
+
+            <View className="rounded-2xl border border-slate-200 bg-white p-4 gap-2">
+              <Text className="text-sm font-semibold text-slate-900">
+                Finalidad de los datos
+              </Text>
+              <Text className="text-xs leading-5 text-slate-700">
+                Tu nombre y teléfono se utilizan únicamente para confirmar,
+                cambiar, cancelar tu cita o avisarte si hay algún cambio. No
+                compartas datos bancarios ni información médica sensible en el
+                chat.
+              </Text>
+            </View>
+
+            <View className="rounded-2xl border border-slate-200 bg-white p-4 gap-2">
+              <Text className="text-sm font-semibold text-slate-900">
+                Seguridad y supresión
+              </Text>
+              <Text className="text-xs leading-5 text-slate-700">
+                Para evitar abuso automatizado, se aplican límites de uso con
+                una huella temporal cifrada (no guardamos tu IP en claro). Puedes
+                pedir en cualquier momento al negocio que anonimice tus datos o
+                ejercer tus derechos ante la AEPD (www.aepd.es).
+              </Text>
+            </View>
+
+            <Pressable
+              onPress={() => void handleOpenWebPrivacy()}
+              className="items-center rounded-xl bg-slate-900 py-3"
+            >
+              <Text className="text-sm font-semibold text-white">
+                Ver política completa en la web
+              </Text>
+            </Pressable>
+          </ScrollView>
+        </SafeAreaView>
+      </Modal>
     </SafeAreaView>
   );
 }

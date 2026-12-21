@@ -465,6 +465,31 @@ export async function cancelAdminAppointment(
   });
 }
 
+export async function anonymizeAdminAppointment(
+  appointmentId: string,
+): Promise<{ status: string; customerName: string }> {
+  const data = await requestJson<{
+    ok: boolean;
+    appointment?: {
+      id: string;
+      status: string;
+      customerName: string;
+    };
+  }>("/api/appointments", {
+    method: "PATCH",
+    body: {
+      businessId: getBusinessId(),
+      appointmentId,
+      action: "anonymize",
+    },
+  });
+
+  return {
+    status: data.appointment?.status ?? "cancelled",
+    customerName: data.appointment?.customerName ?? "Cliente anonimizado",
+  };
+}
+
 export async function fetchScheduleBlocks(): Promise<AdminScheduleBlock[]> {
   const businessId = encodeURIComponent(getBusinessId());
   const data = await requestJson<{

@@ -8,8 +8,17 @@ import {
   isAdminConfigured,
   verifyAdminPassword,
 } from "@/lib/admin-auth";
+import {
+  consumeRateLimit,
+  getClientIpHash,
+  resetRateLimit,
+} from "@/lib/rate-limit";
+import { createAdminClient } from "@/lib/supabase";
 
 export const runtime = "nodejs";
+
+const ADMIN_LOGIN_MAX_ATTEMPTS = 5;
+const ADMIN_LOGIN_WINDOW_SECONDS = 15 * 60;
 
 const loginSchema = z.object({
   password: z.string().min(1),
@@ -38,6 +47,40 @@ export async function POST(request: Request) {
     );
   }
 
+  let supabase: ReturnType<typeof createAdminClient> | null = null;
+  const authRateKey = `auth:${getClientIpHash(request)}`;
+  let currentAttempts = 0;
+  let rateLimitDegraded = true;
+
+  try {
+    supabase = createAdminClient();
+    const limitResult = await consumeRateLimit(supabase, {
+      key: authRateKey,
+      limit: ADMIN_LOGIN_MAX_ATTEMPTS,
+      windowSeconds: ADMIN_LOGIN_WINDOW_SECONDS,
+    });
+    currentAttempts = limitResult.currentCount;
+    rateLimitDegraded = limitResult.degraded;
+
+    if (!limitResult.allowed) {
+      const minutes = Math.max(1, Math.ceil(limitResult.retryAfterSeconds / 60));
+      return NextResponse.json(
+        {
+          ok: false,
+          error: `Demasiados intentos fallidos. Espera unos ${minutes} min antes de volver a intentarlo.`,
+        },
+        {
+          status: 429,
+          headers: {
+            "Retry-After": String(limitResult.retryAfterSeconds),
+          },
+        },
+      );
+    }
+  } catch (error) {
+    console.error("[/api/admin/auth] rate limit setup error:", error);
+  }
+
   const parsed = loginSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
     return NextResponse.json(
@@ -47,10 +90,20 @@ export async function POST(request: Request) {
   }
 
   if (!verifyAdminPassword(parsed.data.password)) {
-    return NextResponse.json(
-      { ok: false, error: "Contraseña incorrecta." },
-      { status: 401 },
-    );
+    const remaining =
+      !rateLimitDegraded && currentAttempts > 0
+        ? Math.max(0, ADMIN_LOGIN_MAX_ATTEMPTS - currentAttempts)
+        : null;
+    const message =
+      remaining !== null && remaining <= 2
+        ? `Contraseña incorrecta. Te quedan ${remaining} intento(s) antes del bloqueo temporal.`
+        : "Contraseña incorrecta.";
+
+    return NextResponse.json({ ok: false, error: message }, { status: 401 });
+  }
+
+  if (supabase) {
+    await resetRateLimit(supabase, authRateKey);
   }
 
   const token = createAdminSessionToken();
