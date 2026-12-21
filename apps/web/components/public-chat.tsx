@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
 type TextPart = {
@@ -326,6 +327,7 @@ export default function PublicChat({
             value={input}
             onChange={(e) => setInput(e.target.value)}
             placeholder="Escribe tu mensaje aquí..."
+            maxLength={2000}
             disabled={isLoading}
             style={{
               flex: 1,
@@ -354,6 +356,34 @@ export default function PublicChat({
             Enviar
           </button>
         </form>
+
+        <div
+          style={{
+            padding: "8px 14px",
+            borderTop: "1px solid #f1f5f9",
+            backgroundColor: "#f8fafc",
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: "4px",
+            fontSize: "11px",
+            color: "#64748b",
+            textAlign: "center",
+          }}
+        >
+          <span>Nombre y teléfono solo para gestionar tu cita.</span>
+          <Link
+            href="/privacidad"
+            style={{
+              color: "#334155",
+              fontWeight: 600,
+              textDecoration: "underline",
+            }}
+          >
+            Privacidad (RGPD)
+          </Link>
+        </div>
       </div>
     </main>
   );
