@@ -401,7 +401,7 @@ export async function createManualAppointment(input: {
   date: string;
   time: string;
   customerName: string;
-  customerPhone?: string;
+  customerPhone: string;
   notes?: string;
 }): Promise<AdminAppointment> {
   const data = await requestJson<{
@@ -415,7 +415,7 @@ export async function createManualAppointment(input: {
       date: input.date,
       time: input.time,
       customerName: input.customerName.trim(),
-      customerPhone: input.customerPhone?.trim() || null,
+      customerPhone: input.customerPhone.trim(),
       notes: input.notes?.trim() || null,
     },
   });

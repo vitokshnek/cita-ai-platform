@@ -18,16 +18,10 @@ const cancelRequestSchema = z.object({
   status: z.enum(["cancelled"]),
 });
 
-function normalizeOptionalManualPhone(raw: string | null | undefined): {
-  valid: boolean;
-  value: string | null;
-} {
-  if (typeof raw !== "string" || !raw.trim()) {
-    return { valid: true, value: null };
-  }
+function normalizeAndValidateManualPhone(raw: string): string | null {
   const trimmed = raw.trim();
-  if (/[a-zA-Z]/.test(trimmed)) {
-    return { valid: false, value: null };
+  if (!trimmed || /[a-zA-Z]/.test(trimmed)) {
+    return null;
   }
   const hasPlus = trimmed.startsWith("+");
   let digits = trimmed.replace(/\D/g, "");
@@ -35,13 +29,21 @@ function normalizeOptionalManualPhone(raw: string | null | undefined): {
   if (hasDoubleZero) {
     digits = digits.slice(2);
   }
-  if (digits.length < 6 || digits.length > 15) {
-    return { valid: false, value: null };
+  if (digits.length < 9 || digits.length > 15) {
+    return null;
   }
-  return {
-    valid: true,
-    value: hasPlus || hasDoubleZero ? `+${digits}` : digits,
-  };
+  if (/^(\d)\1+$/.test(digits)) {
+    return null;
+  }
+  if (
+    digits === "123456789" ||
+    digits === "987654321" ||
+    digits === "012345678" ||
+    digits === "1234567890"
+  ) {
+    return null;
+  }
+  return hasPlus || hasDoubleZero ? `+${digits}` : digits;
 }
 
 export async function GET(request: Request) {
@@ -172,10 +174,14 @@ export async function POST(request: Request) {
   const { businessId, serviceId, date, time, customerName, customerPhone, notes } =
     parsed.data;
 
-  const phoneResult = normalizeOptionalManualPhone(customerPhone);
-  if (!phoneResult.valid) {
+  const normalizedPhone = normalizeAndValidateManualPhone(customerPhone);
+  if (!normalizedPhone) {
     return Response.json(
-      { ok: false, error: "El teléfono indicado no es válido (usa 6 a 15 dígitos)." },
+      {
+        ok: false,
+        error:
+          "El teléfono de contacto es obligatorio y debe tener entre 9 y 15 dígitos (con prefijo + opcional).",
+      },
       { status: 400 },
     );
   }
@@ -224,7 +230,7 @@ export async function POST(request: Request) {
       business_id: businessId,
       service_id: serviceId,
       customer_name: customerName.trim(),
-      customer_phone: phoneResult.value,
+      customer_phone: normalizedPhone,
       notes: cleanNotes,
       starts_at: slot.startsAt,
       ends_at: slot.endsAt,

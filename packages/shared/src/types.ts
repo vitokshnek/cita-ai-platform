@@ -138,7 +138,11 @@ export const createManualAppointmentInputSchema = z
     date: isoDateSchema,
     time: timeSchema,
     customerName: z.string().trim().min(2).max(120),
-    customerPhone: z.string().trim().max(30).optional().nullable(),
+    customerPhone: z
+      .string()
+      .trim()
+      .min(1, "El teléfono de contacto es obligatorio.")
+      .max(30),
     notes: z.string().trim().max(500).optional().nullable(),
   })
   .strict();

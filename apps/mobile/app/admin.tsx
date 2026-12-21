@@ -350,6 +350,23 @@ export default function AdminScreen() {
       setManualError("Indica el nombre del cliente.");
       return;
     }
+    const trimmedPhone = manualPhone.trim();
+    if (!trimmedPhone) {
+      setManualError("Indica el teléfono del cliente.");
+      return;
+    }
+    let phoneDigits = trimmedPhone.replace(/\D/g, "");
+    if (!trimmedPhone.startsWith("+") && phoneDigits.startsWith("00")) {
+      phoneDigits = phoneDigits.slice(2);
+    }
+    if (
+      /[a-zA-Z]/.test(trimmedPhone) ||
+      phoneDigits.length < 9 ||
+      phoneDigits.length > 15
+    ) {
+      setManualError("Indica un teléfono válido (9 a 15 dígitos).");
+      return;
+    }
 
     setSavingManual(true);
     setManualError(null);
@@ -1577,7 +1594,7 @@ export default function AdminScreen() {
                 <TextInput
                   value={manualPhone}
                   onChangeText={setManualPhone}
-                  placeholder="Teléfono (opcional)"
+                  placeholder="Teléfono (obligatorio)"
                   placeholderTextColor="#94a3b8"
                   keyboardType="phone-pad"
                   className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900"
