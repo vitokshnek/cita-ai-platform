@@ -2,6 +2,12 @@ import * as SecureStore from "expo-secure-store";
 import { getApiBaseUrl, getBusinessId } from "./chatApi";
 import type { PushPlatform } from "./pushNotifications";
 
+export interface AdminService {
+  id: string;
+  name: string;
+  durationMinutes: number;
+}
+
 export interface AdminAppointment {
   id: string;
   customerName: string;
@@ -18,7 +24,39 @@ export interface AdminAppointment {
 export interface AdminAppointmentsResult {
   businessName: string;
   timeZone: string;
+  services: AdminService[];
   appointments: AdminAppointment[];
+}
+
+export interface AvailableSlotItem {
+  startsAt: string;
+  endsAt: string;
+  label: string;
+}
+
+export interface AdminAvailabilityResult {
+  date: string;
+  timeZone: string;
+  durationMinutes: number;
+  closedReason: string | null;
+  slots: AvailableSlotItem[];
+}
+
+export interface AdminScheduleBlock {
+  id: string;
+  startsAt: string;
+  endsAt: string;
+  startDate: string;
+  endDate: string;
+  startTime: string;
+  endTime: string;
+  isAllDay: boolean;
+  reason: string | null;
+}
+
+export interface CreateScheduleBlockResult {
+  block: AdminScheduleBlock;
+  conflictingAppointmentsCount: number;
 }
 
 export interface KnowledgeChunk {
@@ -54,7 +92,6 @@ async function saveStoredToken(token: string): Promise<void> {
   try {
     await SecureStore.setItemAsync(ADMIN_TOKEN_STORAGE_KEY, token);
   } catch {
-    // Fallback to in-memory token if SecureStore is unavailable
   }
 }
 
@@ -70,7 +107,6 @@ async function deleteStoredToken(): Promise<void> {
   try {
     await SecureStore.deleteItemAsync(ADMIN_TOKEN_STORAGE_KEY);
   } catch {
-    // Ignore cleanup errors
   }
 }
 
@@ -151,7 +187,6 @@ export async function restoreAdminSession(): Promise<boolean> {
 
     return true;
   } catch {
-    // Keep token on transient network failure; data fetch will report connectivity error
     return true;
   } finally {
     clearTimeout(timer);
@@ -315,7 +350,6 @@ export async function logoutAdmin(): Promise<void> {
       headers: { Authorization: `Bearer ${previousToken}` },
     });
   } catch {
-    // Local session is already cleared
   }
 }
 
@@ -325,14 +359,72 @@ export async function fetchAdminAppointments(): Promise<AdminAppointmentsResult>
     ok: boolean;
     businessName?: string;
     timeZone?: string;
+    services?: AdminService[];
     appointments?: AdminAppointment[];
   }>(`/api/appointments?businessId=${businessId}`);
 
   return {
     businessName: data.businessName ?? "Clínica Dental",
     timeZone: data.timeZone ?? "Europe/Madrid",
+    services: data.services ?? [],
     appointments: data.appointments ?? [],
   };
+}
+
+export async function fetchAdminAvailability(
+  serviceId: string,
+  date: string,
+): Promise<AdminAvailabilityResult> {
+  const businessId = encodeURIComponent(getBusinessId());
+  const svc = encodeURIComponent(serviceId);
+  const dt = encodeURIComponent(date);
+  const data = await requestJson<{
+    ok: boolean;
+    date: string;
+    timeZone: string;
+    durationMinutes: number;
+    closedReason: string | null;
+    slots: AvailableSlotItem[];
+  }>(`/api/availability?businessId=${businessId}&serviceId=${svc}&date=${dt}`);
+
+  return {
+    date: data.date,
+    timeZone: data.timeZone,
+    durationMinutes: data.durationMinutes,
+    closedReason: data.closedReason ?? null,
+    slots: data.slots ?? [],
+  };
+}
+
+export async function createManualAppointment(input: {
+  serviceId: string;
+  date: string;
+  time: string;
+  customerName: string;
+  customerPhone?: string;
+  notes?: string;
+}): Promise<AdminAppointment> {
+  const data = await requestJson<{
+    ok: boolean;
+    appointment?: AdminAppointment;
+  }>("/api/appointments", {
+    method: "POST",
+    body: {
+      businessId: getBusinessId(),
+      serviceId: input.serviceId,
+      date: input.date,
+      time: input.time,
+      customerName: input.customerName.trim(),
+      customerPhone: input.customerPhone?.trim() || null,
+      notes: input.notes?.trim() || null,
+    },
+  });
+
+  if (!data.appointment) {
+    throw new Error("No se recibió la cita creada desde el servidor.");
+  }
+
+  return data.appointment;
 }
 
 export async function cancelAdminAppointment(
@@ -346,6 +438,71 @@ export async function cancelAdminAppointment(
       status: "cancelled",
     },
   });
+}
+
+export async function fetchScheduleBlocks(): Promise<AdminScheduleBlock[]> {
+  const businessId = encodeURIComponent(getBusinessId());
+  const data = await requestJson<{
+    ok: boolean;
+    blocks?: AdminScheduleBlock[];
+  }>(`/api/schedule-blocks?businessId=${businessId}`);
+
+  return data.blocks ?? [];
+}
+
+export async function createScheduleBlock(input: {
+  startDate: string;
+  endDate?: string;
+  allDay: boolean;
+  startTime?: string;
+  endTime?: string;
+  reason?: string;
+}): Promise<CreateScheduleBlockResult> {
+  const body: Record<string, unknown> = {
+    businessId: getBusinessId(),
+    startDate: input.startDate,
+    allDay: input.allDay,
+  };
+
+  if (input.allDay && input.endDate?.trim()) {
+    body.endDate = input.endDate.trim();
+  }
+  if (!input.allDay) {
+    body.startTime = input.startTime?.trim();
+    body.endTime = input.endTime?.trim();
+  }
+  if (input.reason?.trim()) {
+    body.reason = input.reason.trim();
+  }
+
+  const data = await requestJson<{
+    ok: boolean;
+    block?: AdminScheduleBlock;
+    conflictingAppointmentsCount?: number;
+  }>("/api/schedule-blocks", {
+    method: "POST",
+    body,
+  });
+
+  if (!data.block) {
+    throw new Error("No se recibió el bloqueo guardado desde el servidor.");
+  }
+
+  return {
+    block: data.block,
+    conflictingAppointmentsCount: data.conflictingAppointmentsCount ?? 0,
+  };
+}
+
+export async function deleteScheduleBlock(blockId: string): Promise<void> {
+  const businessId = encodeURIComponent(getBusinessId());
+  const id = encodeURIComponent(blockId);
+  await requestJson<{ ok: boolean }>(
+    `/api/schedule-blocks?businessId=${businessId}&id=${id}`,
+    {
+      method: "DELETE",
+    },
+  );
 }
 
 export async function fetchKnowledgeChunks(): Promise<KnowledgeChunk[]> {

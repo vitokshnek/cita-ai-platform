@@ -15,8 +15,9 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import {
   calendarDateInTimeZone,
-  listAvailableSlots,
-  zonedDateTime,
+  dayBounds,
+  loadDayAvailability,
+  timeInTimeZone,
   type AvailableSlot,
 } from "@/lib/availability";
 import { embedText } from "@/lib/embeddings";
@@ -204,7 +205,7 @@ Horarios:
 - Si el cliente indica una hora concreta (por ejemplo "a las 10:00" o "a las diez y media"), pásala siempre en requestedTime con formato HH:mm.
 - Si check_availability devuelve requestedTimeAvailable: true, esa hora SÍ está libre de forma confirmada: no enumeres el resto de huecos salvo que el cliente los pida y pasa directamente al resumen para pedir confirmación.
 - Si check_availability devuelve requestedTimeAvailable: false, indica brevemente que esa hora no está libre y ofrece únicamente horas exactas de nearestSlots (o de slots si el cliente pide ver todo el día).
-- Si no se pasó requestedTime, ofrece únicamente horas exactas de slots. Si slots viene vacío, dilo y pregunta por otra fecha.
+- Si no se pasó requestedTime, ofrece únicamente horas exactas de slots. Si slots viene vacío, dilo (indicando brevemente closedReason si viene informado, por ejemplo por festivo o bloqueo) y pregunta por otra fecha.
 - No redondees, no rellenes huecos intermedios y nunca inventes horas fuera del horario del negocio.
 
 Reservas:
@@ -393,33 +394,14 @@ export async function POST(request: Request) {
           }
 
           try {
-            const context = await loadBookingContext(supabase, businessId, serviceId);
-            if (!context.ok) return context;
-
-            const day = dayBounds(date, context.timezone);
-            const { data: appointments, error } = await supabase
-              .from("appointments")
-              .select("starts_at, ends_at")
-              .eq("business_id", businessId)
-              .eq("status", "confirmed")
-              .lt("starts_at", day.end)
-              .gt("ends_at", day.start);
-
-            if (error) {
-              console.error("[/api/chat] check_availability appointments error:", error);
-              return { ok: false as const, message: "No he podido consultar la agenda." };
-            }
-
-            const availability = listAvailableSlots({
+            const availability = await loadDayAvailability(supabase, {
+              businessId,
+              serviceId,
               date,
-              timeZone: context.timezone,
-              workingHours: context.workingHours,
-              durationMinutes: context.durationMinutes,
-              busy: (appointments ?? []).map((appointment) => ({
-                startsAt: appointment.starts_at,
-                endsAt: appointment.ends_at,
-              })),
             });
+            if (!availability.ok) {
+              return { ok: false as const, message: availability.message };
+            }
 
             const availableLabels = availability.slots.map((slot) => slot.label);
             const cleanedRequestedTime = cleanOptional(requestedTime);
@@ -433,8 +415,8 @@ export async function POST(request: Request) {
             return {
               ok: true as const,
               date,
-              timeZone: context.timezone,
-              durationMinutes: context.durationMinutes,
+              timeZone: availability.timeZone,
+              durationMinutes: availability.durationMinutes,
               closedReason: availability.closedReason ?? null,
               requestedTime: normalizedRequestedTime,
               requestedTimeAvailable,
@@ -485,33 +467,14 @@ export async function POST(request: Request) {
               };
             }
 
-            const context = await loadBookingContext(supabase, businessId, serviceId);
-            if (!context.ok) return context;
-
-            const day = dayBounds(date, context.timezone);
-            const { data: appointments, error: appointmentsError } = await supabase
-              .from("appointments")
-              .select("starts_at, ends_at")
-              .eq("business_id", businessId)
-              .eq("status", "confirmed")
-              .lt("starts_at", day.end)
-              .gt("ends_at", day.start);
-
-            if (appointmentsError) {
-              console.error("[/api/chat] create_appointment check error:", appointmentsError);
-              return { ok: false as const, message: "No he podido comprobar ese hueco." };
-            }
-
-            const availability = listAvailableSlots({
+            const availability = await loadDayAvailability(supabase, {
+              businessId,
+              serviceId,
               date,
-              timeZone: context.timezone,
-              workingHours: context.workingHours,
-              durationMinutes: context.durationMinutes,
-              busy: (appointments ?? []).map((appointment) => ({
-                startsAt: appointment.starts_at,
-                endsAt: appointment.ends_at,
-              })),
             });
+            if (!availability.ok) {
+              return { ok: false as const, message: availability.message };
+            }
 
             const availableLabels = availability.slots.map((item) => item.label);
             const slot = findSlotByLabel(availability.slots, normalizedTime);
@@ -528,6 +491,7 @@ export async function POST(request: Request) {
               return {
                 ok: false as const,
                 message:
+                  availability.closedReason ??
                   "Esa hora ya no está entre los huecos disponibles. Ofrece únicamente horas de availableSlots.",
                 availableSlots: availableLabels,
               };
@@ -621,7 +585,7 @@ export async function POST(request: Request) {
                 id: data.id,
                 date,
                 time: slot.label,
-                timeZone: context.timezone,
+                timeZone: availability.timeZone,
                 status: data.status,
                 customerName: data.customer_name,
                 customerPhone: data.customer_phone,
@@ -866,35 +830,15 @@ export async function POST(request: Request) {
               };
             }
 
-            const context = await loadBookingContext(supabase, businessId, match.service_id);
-            if (!context.ok) return context;
-
-            const targetDay = dayBounds(newDate, context.timezone);
-            const { data: targetAppointments, error: targetError } = await supabase
-              .from("appointments")
-              .select("id, starts_at, ends_at")
-              .eq("business_id", businessId)
-              .eq("status", "confirmed")
-              .lt("starts_at", targetDay.end)
-              .gt("ends_at", targetDay.start);
-
-            if (targetError) {
-              console.error("[/api/chat] reschedule_appointment target check error:", targetError);
-              return { ok: false as const, message: "No he podido comprobar la nueva fecha." };
-            }
-
-            const availability = listAvailableSlots({
+            const availability = await loadDayAvailability(supabase, {
+              businessId,
+              serviceId: match.service_id,
               date: newDate,
-              timeZone: context.timezone,
-              workingHours: context.workingHours,
-              durationMinutes: context.durationMinutes,
-              busy: (targetAppointments ?? [])
-                .filter((appointment) => appointment.id !== match.id)
-                .map((appointment) => ({
-                  startsAt: appointment.starts_at,
-                  endsAt: appointment.ends_at,
-                })),
+              excludeAppointmentId: match.id,
             });
+            if (!availability.ok) {
+              return { ok: false as const, message: availability.message };
+            }
 
             const availableLabels = availability.slots.map((item) => item.label);
             const slot = findSlotByLabel(availability.slots, normalizedNewTime);
@@ -903,6 +847,7 @@ export async function POST(request: Request) {
               return {
                 ok: false as const,
                 message:
+                  availability.closedReason ??
                   "La nueva hora solicitada no está libre. Ofrece únicamente horas de nearestSlots o availableSlots.",
                 nearestSlots: nearestSlots(availableLabels, normalizedNewTime),
                 availableSlots: availableLabels,
@@ -971,7 +916,7 @@ export async function POST(request: Request) {
                 previousTime: normalizedCurrentTime,
                 date: newDate,
                 time: slot.label,
-                timeZone: context.timezone,
+                timeZone: availability.timeZone,
                 customerName: updated.customer_name,
                 status: updated.status,
               },
@@ -1043,18 +988,6 @@ function currentWeekdayInTimeZone(date: Date, timeZone: string): string {
   } catch {
     return "";
   }
-}
-
-function timeInTimeZone(date: Date, timeZone: string): string {
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone,
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).formatToParts(date);
-  const hour = parts.find((part) => part.type === "hour")?.value ?? "00";
-  const minute = parts.find((part) => part.type === "minute")?.value ?? "00";
-  return `${hour === "24" ? "00" : hour}:${minute}`;
 }
 
 function normalizeName(value: string): string {
@@ -1169,63 +1102,6 @@ function denyForeignBusiness(requestedBusinessId: string, sessionBusinessId: str
   return {
     ok: false as const,
     message: "Solo puedes consultar el negocio de esta conversación.",
-  };
-}
-
-async function loadBookingContext(
-  supabase: SupabaseClient<Database>,
-  businessId: string,
-  serviceId: string,
-) {
-  const [{ data: business, error: businessError }, { data: service, error: serviceError }] =
-    await Promise.all([
-      supabase
-        .from("businesses")
-        .select("timezone, working_hours")
-        .eq("id", businessId)
-        .maybeSingle(),
-      supabase
-        .from("services")
-        .select("duration_minutes")
-        .eq("id", serviceId)
-        .eq("business_id", businessId)
-        .maybeSingle(),
-    ]);
-
-  if (businessError || serviceError) {
-    console.error("[/api/chat] loadBookingContext query error:", {
-      businessError,
-      serviceError,
-    });
-    return { ok: false as const, message: "No he podido consultar el negocio." };
-  }
-  if (!business) {
-    console.error("[/api/chat] loadBookingContext business not found:", { businessId });
-    return { ok: false as const, message: "No encuentro ese negocio." };
-  }
-  if (!service) {
-    console.error("[/api/chat] loadBookingContext service not found:", {
-      businessId,
-      serviceId,
-    });
-    return { ok: false as const, message: "No encuentro ese servicio en el negocio." };
-  }
-
-  return {
-    ok: true as const,
-    timezone: business.timezone || "Europe/Madrid",
-    workingHours: business.working_hours,
-    durationMinutes: service.duration_minutes,
-  };
-}
-
-function dayBounds(date: string, timeZone: string) {
-  const [year, month, day] = date.split("-").map(Number);
-  const next = new Date(Date.UTC(year, month - 1, day + 1));
-  const nextDate = next.toISOString().slice(0, 10);
-  return {
-    start: zonedDateTime(date, "00:00", timeZone).toISOString(),
-    end: zonedDateTime(nextDate, "00:00", timeZone).toISOString(),
   };
 }
 

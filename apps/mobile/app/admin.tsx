@@ -7,6 +7,7 @@ import {
   Alert,
   KeyboardAvoidingView,
   Linking,
+  Modal,
   Platform,
   Pressable,
   RefreshControl,
@@ -20,15 +21,23 @@ import {
   addKnowledgeChunk,
   AdminUnauthorizedError,
   cancelAdminAppointment,
+  createManualAppointment,
+  createScheduleBlock,
   deleteKnowledgeChunk,
+  deleteScheduleBlock,
   fetchAdminAppointments,
+  fetchAdminAvailability,
   fetchKnowledgeChunks,
+  fetchScheduleBlocks,
   hasAdminToken,
   loginAdmin,
   logoutAdmin,
   registerAdminPushToken,
   restoreAdminSession,
   type AdminAppointment,
+  type AdminScheduleBlock,
+  type AdminService,
+  type AvailableSlotItem,
   type KnowledgeChunk,
 } from "../lib/adminApi";
 import {
@@ -36,7 +45,7 @@ import {
   requestExpoPushToken,
 } from "../lib/pushNotifications";
 
-type AdminTab = "agenda" | "knowledge";
+type AdminTab = "agenda" | "blocks" | "knowledge";
 type AgendaFilter = "all" | "today" | "upcoming" | "cancelled";
 
 interface AgendaSection {
@@ -44,6 +53,9 @@ interface AgendaSection {
   title: string;
   items: AdminAppointment[];
 }
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const QUICK_BLOCK_REASONS = ["Festivo", "Vacaciones", "Reunión", "Médico"];
 
 function formatCreatedAt(iso: string): string {
   const date = new Date(iso);
@@ -72,13 +84,19 @@ function getTodayDateString(timeZone: string): string {
       return `${year}-${month}-${day}`;
     }
   } catch {
-    // Fallback to device local date
   }
   const now = new Date();
   const year = now.getFullYear();
   const month = String(now.getMonth() + 1).padStart(2, "0");
   const day = String(now.getDate()).padStart(2, "0");
   return `${year}-${month}-${day}`;
+}
+
+function shiftIsoDate(baseDate: string, days: number): string {
+  if (!ISO_DATE_RE.test(baseDate)) return baseDate;
+  const [year, month, day] = baseDate.split("-").map(Number);
+  const shifted = new Date(Date.UTC(year, month - 1, day + days));
+  return shifted.toISOString().slice(0, 10);
 }
 
 function normalizePhoneForTel(raw: string): string {
@@ -111,7 +129,9 @@ export default function AdminScreen() {
 
   const [businessName, setBusinessName] = useState("Clínica Dental Velázquez");
   const [businessTimeZone, setBusinessTimeZone] = useState("Europe/Madrid");
+  const [services, setServices] = useState<AdminService[]>([]);
   const [appointments, setAppointments] = useState<AdminAppointment[]>([]);
+  const [blocks, setBlocks] = useState<AdminScheduleBlock[]>([]);
   const [chunks, setChunks] = useState<KnowledgeChunk[]>([]);
 
   const [loadingData, setLoadingData] = useState(false);
@@ -121,7 +141,41 @@ export default function AdminScreen() {
   const [newChunkText, setNewChunkText] = useState("");
   const [savingChunk, setSavingChunk] = useState(false);
 
+  // Manual appointment modal state
+  const [manualModalOpen, setManualModalOpen] = useState(false);
+  const [manualServiceId, setManualServiceId] = useState<string>("");
+  const [manualDate, setManualDate] = useState<string>("");
+  const [manualSlots, setManualSlots] = useState<AvailableSlotItem[]>([]);
+  const [manualClosedReason, setManualClosedReason] = useState<string | null>(null);
+  const [manualLoadingSlots, setManualLoadingSlots] = useState(false);
+  const [manualSelectedTime, setManualSelectedTime] = useState<string>("");
+  const [manualName, setManualName] = useState("");
+  const [manualPhone, setManualPhone] = useState("");
+  const [manualNotes, setManualNotes] = useState("");
+  const [manualError, setManualError] = useState<string | null>(null);
+  const [savingManual, setSavingManual] = useState(false);
+
+  // Schedule block form state
+  const [blockAllDay, setBlockAllDay] = useState(true);
+  const [blockStartDate, setBlockStartDate] = useState("");
+  const [blockEndDate, setBlockEndDate] = useState("");
+  const [blockStartTime, setBlockStartTime] = useState("13:00");
+  const [blockEndTime, setBlockEndTime] = useState("15:00");
+  const [blockReason, setBlockReason] = useState("");
+  const [savingBlock, setSavingBlock] = useState(false);
+
   const [errorText, setErrorText] = useState<string | null>(null);
+
+  const todayDate = useMemo(
+    () => getTodayDateString(businessTimeZone),
+    [businessTimeZone],
+  );
+
+  useEffect(() => {
+    if (!blockStartDate) {
+      setBlockStartDate(todayDate);
+    }
+  }, [blockStartDate, todayDate]);
 
   useEffect(() => {
     if (authenticated) {
@@ -154,7 +208,10 @@ export default function AdminScreen() {
     if (error instanceof AdminUnauthorizedError) {
       setAuthenticated(false);
       setAppointments([]);
+      setServices([]);
+      setBlocks([]);
       setChunks([]);
+      setManualModalOpen(false);
       setErrorText(error.message);
       return;
     }
@@ -172,14 +229,17 @@ export default function AdminScreen() {
       setErrorText(null);
 
       try {
-        const [agendaResult, knowledgeResult] = await Promise.all([
+        const [agendaResult, knowledgeResult, blocksResult] = await Promise.all([
           fetchAdminAppointments(),
           fetchKnowledgeChunks(),
+          fetchScheduleBlocks(),
         ]);
         setBusinessName(agendaResult.businessName);
         setBusinessTimeZone(agendaResult.timeZone);
+        setServices(agendaResult.services);
         setAppointments(agendaResult.appointments);
         setChunks(knowledgeResult);
+        setBlocks(blocksResult);
       } catch (error) {
         handleError(error, "No se pudieron cargar los datos de administración.");
       } finally {
@@ -225,6 +285,182 @@ export default function AdminScreen() {
     void loadAdminData(true);
   }, [authenticated, pushEvent, loadAdminData]);
 
+  // Fetch available slots whenever manual modal service or date changes
+  useEffect(() => {
+    if (!manualModalOpen || !manualServiceId || !ISO_DATE_RE.test(manualDate)) {
+      return;
+    }
+
+    let active = true;
+    setManualLoadingSlots(true);
+    setManualError(null);
+    setManualSelectedTime("");
+
+    void (async () => {
+      try {
+        const res = await fetchAdminAvailability(manualServiceId, manualDate);
+        if (!active) return;
+        setManualSlots(res.slots);
+        setManualClosedReason(res.closedReason);
+      } catch (error) {
+        if (!active) return;
+        setManualSlots([]);
+        setManualClosedReason(null);
+        setManualError(
+          error instanceof Error
+            ? error.message
+            : "No se pudo consultar la disponibilidad.",
+        );
+      } finally {
+        if (active) setManualLoadingSlots(false);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [manualModalOpen, manualServiceId, manualDate]);
+
+  const openManualModal = () => {
+    setManualServiceId((prev) => prev || services[0]?.id || "");
+    setManualDate(todayDate);
+    setManualSelectedTime("");
+    setManualName("");
+    setManualPhone("");
+    setManualNotes("");
+    setManualError(null);
+    setManualModalOpen(true);
+  };
+
+  const handleSaveManualAppointment = async () => {
+    if (savingManual) return;
+    if (!manualServiceId) {
+      setManualError("Selecciona un servicio.");
+      return;
+    }
+    if (!ISO_DATE_RE.test(manualDate)) {
+      setManualError("Indica una fecha válida (YYYY-MM-DD).");
+      return;
+    }
+    if (!manualSelectedTime) {
+      setManualError("Elige un hueco horario disponible.");
+      return;
+    }
+    if (manualName.trim().length < 2) {
+      setManualError("Indica el nombre del cliente.");
+      return;
+    }
+
+    setSavingManual(true);
+    setManualError(null);
+
+    try {
+      const created = await createManualAppointment({
+        serviceId: manualServiceId,
+        date: manualDate,
+        time: manualSelectedTime,
+        customerName: manualName,
+        customerPhone: manualPhone,
+        notes: manualNotes,
+      });
+      setAppointments((prev) =>
+        [...prev, created].sort((a, b) =>
+          `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`),
+        ),
+      );
+      setManualModalOpen(false);
+    } catch (error) {
+      if (error instanceof AdminUnauthorizedError) {
+        handleError(error, error.message);
+        return;
+      }
+      setManualError(
+        error instanceof Error ? error.message : "No se pudo crear la cita.",
+      );
+    } finally {
+      setSavingManual(false);
+    }
+  };
+
+  const handleCreateBlock = async () => {
+    if (savingBlock) return;
+    if (!ISO_DATE_RE.test(blockStartDate)) {
+      setErrorText("La fecha de inicio debe tener formato YYYY-MM-DD.");
+      return;
+    }
+    if (blockAllDay && blockEndDate.trim() && !ISO_DATE_RE.test(blockEndDate.trim())) {
+      setErrorText("La fecha de fin debe tener formato YYYY-MM-DD.");
+      return;
+    }
+
+    setSavingBlock(true);
+    setErrorText(null);
+
+    try {
+      const result = await createScheduleBlock({
+        startDate: blockStartDate,
+        endDate: blockAllDay ? blockEndDate.trim() || undefined : undefined,
+        allDay: blockAllDay,
+        startTime: blockAllDay ? undefined : blockStartTime,
+        endTime: blockAllDay ? undefined : blockEndTime,
+        reason: blockReason,
+      });
+
+      setBlocks((prev) =>
+        [...prev, result.block].sort((a, b) =>
+          a.startsAt.localeCompare(b.startsAt),
+        ),
+      );
+      setBlockEndDate("");
+      setBlockReason("");
+
+      if (result.conflictingAppointmentsCount > 0) {
+        Alert.alert(
+          "Bloqueo guardado con aviso",
+          `Ya existen ${result.conflictingAppointmentsCount} cita(s) confirmada(s) dentro de ese tramo. Revísalas en la pestaña Agenda si necesitas cancelarlas o avisar al cliente.`,
+        );
+      }
+    } catch (error) {
+      handleError(error, "No se pudo guardar el bloqueo.");
+    } finally {
+      setSavingBlock(false);
+    }
+  };
+
+  const confirmDeleteBlock = (block: AdminScheduleBlock) => {
+    const label = block.isAllDay
+      ? block.startDate === block.endDate
+        ? `${block.startDate} (todo el día)`
+        : `${block.startDate} → ${block.endDate}`
+      : `${block.startDate} ${block.startTime}-${block.endTime}`;
+
+    Alert.alert(
+      "Eliminar bloqueo",
+      `¿Quitar el bloqueo de ${label}? La agenda volverá a ofrecer esos huecos.`,
+      [
+        { text: "Cancelar", style: "cancel" },
+        {
+          text: "Eliminar",
+          style: "destructive",
+          onPress: () => {
+            void (async () => {
+              setBusyId(block.id);
+              setErrorText(null);
+              try {
+                await deleteScheduleBlock(block.id);
+                setBlocks((prev) => prev.filter((item) => item.id !== block.id));
+              } catch (error) {
+                handleError(error, "No se pudo eliminar el bloqueo.");
+              } finally {
+                setBusyId(null);
+              }
+            })();
+          },
+        },
+      ],
+    );
+  };
+
   const handleLogin = async () => {
     const trimmed = password.trim();
     if (!trimmed || loginLoading) return;
@@ -247,6 +483,8 @@ export default function AdminScreen() {
     await logoutAdmin();
     setAuthenticated(false);
     setAppointments([]);
+    setServices([]);
+    setBlocks([]);
     setChunks([]);
     setNewChunkText("");
     setSearchQuery("");
@@ -365,11 +603,6 @@ export default function AdminScreen() {
       ],
     );
   };
-
-  const todayDate = useMemo(
-    () => getTodayDateString(businessTimeZone),
-    [businessTimeZone],
-  );
 
   const counts = useMemo(() => {
     let today = 0;
@@ -537,9 +770,9 @@ export default function AdminScreen() {
                   Acceso administrador
                 </Text>
                 <Text className="mt-1 text-xs text-slate-500">
-                  Introduce la contraseña de administración para gestionar citas
-                  y Conocimiento IA. La sesión se guarda de forma segura en este
-                  dispositivo.
+                  Introduce la contraseña de administración para gestionar citas,
+                  bloqueos y Conocimiento IA. La sesión se guarda de forma segura
+                  en este dispositivo.
                 </Text>
               </View>
 
@@ -604,6 +837,25 @@ export default function AdminScreen() {
               </Pressable>
 
               <Pressable
+                onPress={() => setActiveTab("blocks")}
+                className={
+                  activeTab === "blocks"
+                    ? "flex-1 items-center rounded-xl bg-slate-900 py-2"
+                    : "flex-1 items-center rounded-xl border border-slate-200 bg-slate-50 py-2"
+                }
+              >
+                <Text
+                  className={
+                    activeTab === "blocks"
+                      ? "text-xs font-semibold text-white"
+                      : "text-xs font-medium text-slate-700"
+                  }
+                >
+                  {`Bloqueos (${blocks.length})`}
+                </Text>
+              </Pressable>
+
+              <Pressable
                 onPress={() => setActiveTab("knowledge")}
                 className={
                   activeTab === "knowledge"
@@ -618,7 +870,7 @@ export default function AdminScreen() {
                       : "text-xs font-medium text-slate-700"
                   }
                 >
-                  {`Conocimiento IA (${chunks.length})`}
+                  {`IA (${chunks.length})`}
                 </Text>
               </Pressable>
             </View>
@@ -648,6 +900,15 @@ export default function AdminScreen() {
                 </View>
               ) : activeTab === "agenda" ? (
                 <>
+                  <Pressable
+                    onPress={openManualModal}
+                    className="items-center rounded-xl bg-slate-900 py-3"
+                  >
+                    <Text className="text-sm font-semibold text-white">
+                      + Nueva cita manual
+                    </Text>
+                  </Pressable>
+
                   <View className="flex-row items-center gap-2">
                     <TextInput
                       value={searchQuery}
@@ -832,6 +1093,232 @@ export default function AdminScreen() {
                     ))
                   )}
                 </>
+              ) : activeTab === "blocks" ? (
+                <>
+                  <View className="rounded-2xl border border-slate-200 bg-white p-4 gap-3">
+                    <Text className="text-sm font-semibold text-slate-900">
+                      Bloquear festivo, vacaciones o franja
+                    </Text>
+
+                    <View className="flex-row gap-2">
+                      <Pressable
+                        onPress={() => setBlockAllDay(true)}
+                        className={
+                          blockAllDay
+                            ? "flex-1 items-center rounded-xl bg-slate-900 py-2"
+                            : "flex-1 items-center rounded-xl border border-slate-200 bg-slate-50 py-2"
+                        }
+                      >
+                        <Text
+                          className={
+                            blockAllDay
+                              ? "text-xs font-semibold text-white"
+                              : "text-xs font-medium text-slate-700"
+                          }
+                        >
+                          Día completo / Rango
+                        </Text>
+                      </Pressable>
+
+                      <Pressable
+                        onPress={() => setBlockAllDay(false)}
+                        className={
+                          !blockAllDay
+                            ? "flex-1 items-center rounded-xl bg-slate-900 py-2"
+                            : "flex-1 items-center rounded-xl border border-slate-200 bg-slate-50 py-2"
+                        }
+                      >
+                        <Text
+                          className={
+                            !blockAllDay
+                              ? "text-xs font-semibold text-white"
+                              : "text-xs font-medium text-slate-700"
+                          }
+                        >
+                          Franja horaria
+                        </Text>
+                      </Pressable>
+                    </View>
+
+                    <View className="gap-1.5">
+                      <Text className="text-xs font-medium text-slate-600">
+                        {blockAllDay ? "Fecha inicio (YYYY-MM-DD)" : "Fecha (YYYY-MM-DD)"}
+                      </Text>
+                      <View className="flex-row items-center gap-2">
+                        <Pressable
+                          onPress={() =>
+                            setBlockStartDate(shiftIsoDate(blockStartDate || todayDate, -1))
+                          }
+                          className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5"
+                        >
+                          <Text className="text-xs font-semibold text-slate-700">-1d</Text>
+                        </Pressable>
+                        <TextInput
+                          value={blockStartDate}
+                          onChangeText={setBlockStartDate}
+                          placeholder="YYYY-MM-DD"
+                          placeholderTextColor="#94a3b8"
+                          autoCorrect={false}
+                          className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900"
+                        />
+                        <Pressable
+                          onPress={() =>
+                            setBlockStartDate(shiftIsoDate(blockStartDate || todayDate, 1))
+                          }
+                          className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5"
+                        >
+                          <Text className="text-xs font-semibold text-slate-700">+1d</Text>
+                        </Pressable>
+                      </View>
+                      <View className="flex-row gap-2 pt-1">
+                        <Pressable
+                          onPress={() => setBlockStartDate(todayDate)}
+                          className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1"
+                        >
+                          <Text className="text-xs text-slate-700">Hoy</Text>
+                        </Pressable>
+                        <Pressable
+                          onPress={() => setBlockStartDate(shiftIsoDate(todayDate, 1))}
+                          className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1"
+                        >
+                          <Text className="text-xs text-slate-700">Mañana</Text>
+                        </Pressable>
+                      </View>
+                    </View>
+
+                    {blockAllDay ? (
+                      <View className="gap-1.5">
+                        <Text className="text-xs font-medium text-slate-600">
+                          Fecha fin opcional (dejar vacío para un solo día)
+                        </Text>
+                        <TextInput
+                          value={blockEndDate}
+                          onChangeText={setBlockEndDate}
+                          placeholder="YYYY-MM-DD (opcional)"
+                          placeholderTextColor="#94a3b8"
+                          autoCorrect={false}
+                          className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900"
+                        />
+                      </View>
+                    ) : (
+                      <View className="flex-row gap-3">
+                        <View className="flex-1 gap-1.5">
+                          <Text className="text-xs font-medium text-slate-600">
+                            Desde (HH:mm)
+                          </Text>
+                          <TextInput
+                            value={blockStartTime}
+                            onChangeText={setBlockStartTime}
+                            placeholder="13:00"
+                            placeholderTextColor="#94a3b8"
+                            autoCorrect={false}
+                            className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900"
+                          />
+                        </View>
+                        <View className="flex-1 gap-1.5">
+                          <Text className="text-xs font-medium text-slate-600">
+                            Hasta (HH:mm)
+                          </Text>
+                          <TextInput
+                            value={blockEndTime}
+                            onChangeText={setBlockEndTime}
+                            placeholder="15:00"
+                            placeholderTextColor="#94a3b8"
+                            autoCorrect={false}
+                            className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900"
+                          />
+                        </View>
+                      </View>
+                    )}
+
+                    <View className="gap-1.5">
+                      <Text className="text-xs font-medium text-slate-600">
+                        Motivo (opcional)
+                      </Text>
+                      <View className="flex-row flex-wrap gap-1.5">
+                        {QUICK_BLOCK_REASONS.map((label) => (
+                          <Pressable
+                            key={label}
+                            onPress={() => setBlockReason(label)}
+                            className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1"
+                          >
+                            <Text className="text-xs text-slate-700">{label}</Text>
+                          </Pressable>
+                        ))}
+                      </View>
+                      <TextInput
+                        value={blockReason}
+                        onChangeText={setBlockReason}
+                        placeholder="Ej.: Festivo local, vacaciones..."
+                        placeholderTextColor="#94a3b8"
+                        maxLength={200}
+                        className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900"
+                      />
+                    </View>
+
+                    <Pressable
+                      onPress={handleCreateBlock}
+                      disabled={savingBlock}
+                      className={
+                        savingBlock
+                          ? "items-center rounded-xl bg-slate-300 py-3"
+                          : "items-center rounded-xl bg-slate-900 py-3"
+                      }
+                    >
+                      <Text className="text-sm font-semibold text-white">
+                        {savingBlock ? "Guardando bloqueo..." : "Guardar bloqueo"}
+                      </Text>
+                    </Pressable>
+                  </View>
+
+                  {blocks.length === 0 ? (
+                    <View className="rounded-2xl border border-slate-200 bg-white p-5 items-center">
+                      <Text className="text-sm text-slate-500">
+                        No hay bloqueos activos en la agenda.
+                      </Text>
+                    </View>
+                  ) : (
+                    blocks.map((block) => {
+                      const isBusy = busyId === block.id;
+                      const rangeLabel = block.isAllDay
+                        ? block.startDate === block.endDate
+                          ? `${block.startDate} · Todo el día`
+                          : `${block.startDate} → ${block.endDate} · Todo el día`
+                        : `${block.startDate} · ${block.startTime} - ${block.endTime}`;
+
+                      return (
+                        <View
+                          key={block.id}
+                          className="rounded-2xl border border-amber-200 bg-white p-4 gap-2"
+                        >
+                          <View className="flex-row items-center justify-between gap-2">
+                            <Text className="text-xs font-semibold text-slate-900 flex-1">
+                              {rangeLabel}
+                            </Text>
+                            <Pressable
+                              onPress={() => confirmDeleteBlock(block)}
+                              disabled={isBusy}
+                              className="rounded-lg border border-red-200 bg-red-50 px-2.5 py-1"
+                            >
+                              <Text className="text-xs font-medium text-red-700">
+                                {isBusy ? "Quitando..." : "Eliminar"}
+                              </Text>
+                            </Pressable>
+                          </View>
+                          {block.reason ? (
+                            <Text className="text-sm text-slate-700">
+                              {block.reason}
+                            </Text>
+                          ) : (
+                            <Text className="text-xs text-slate-400">
+                              Sin motivo especificado
+                            </Text>
+                          )}
+                        </View>
+                      );
+                    })
+                  )}
+                </>
               ) : (
                 <>
                   <View className="rounded-2xl border border-slate-200 bg-white p-4 gap-3">
@@ -910,6 +1397,218 @@ export default function AdminScreen() {
           </View>
         )}
       </KeyboardAvoidingView>
+
+      <Modal
+        visible={manualModalOpen}
+        animationType="slide"
+        onRequestClose={() => setManualModalOpen(false)}
+      >
+        <SafeAreaView style={{ flex: 1, backgroundColor: "#f8fafc" }}>
+          <KeyboardAvoidingView
+            style={{ flex: 1 }}
+            behavior={Platform.OS === "ios" ? "padding" : "height"}
+          >
+            <View className="flex-row items-center justify-between border-b border-slate-200 bg-white px-4 py-3">
+              <Text className="text-base font-semibold text-slate-900">
+                Nueva cita manual
+              </Text>
+              <Pressable
+                onPress={() => setManualModalOpen(false)}
+                className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5"
+              >
+                <Text className="text-xs font-medium text-slate-700">Cerrar</Text>
+              </Pressable>
+            </View>
+
+            <ScrollView
+              className="flex-1"
+              contentContainerStyle={{ padding: 16, paddingBottom: 32, gap: 14 }}
+            >
+              {manualError ? (
+                <View className="rounded-xl border border-red-200 bg-red-50 px-3 py-2.5">
+                  <Text className="text-xs text-red-700">{manualError}</Text>
+                </View>
+              ) : null}
+
+              <View className="gap-2">
+                <Text className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                  1. Servicio
+                </Text>
+                {services.length === 0 ? (
+                  <Text className="text-xs text-slate-500">
+                    No hay servicios configurados en este negocio.
+                  </Text>
+                ) : (
+                  <View className="flex-row flex-wrap gap-2">
+                    {services.map((svc) => {
+                      const selected = manualServiceId === svc.id;
+                      return (
+                        <Pressable
+                          key={svc.id}
+                          onPress={() => setManualServiceId(svc.id)}
+                          className={
+                            selected
+                              ? "rounded-xl bg-slate-900 px-3 py-2"
+                              : "rounded-xl border border-slate-200 bg-white px-3 py-2"
+                          }
+                        >
+                          <Text
+                            className={
+                              selected
+                                ? "text-xs font-semibold text-white"
+                                : "text-xs font-medium text-slate-700"
+                            }
+                          >
+                            {`${svc.name} (${svc.durationMinutes}m)`}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                )}
+              </View>
+
+              <View className="gap-2">
+                <Text className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                  2. Fecha (YYYY-MM-DD)
+                </Text>
+                <View className="flex-row items-center gap-2">
+                  <Pressable
+                    onPress={() =>
+                      setManualDate(shiftIsoDate(manualDate || todayDate, -1))
+                    }
+                    className="rounded-xl border border-slate-200 bg-white px-3 py-2.5"
+                  >
+                    <Text className="text-xs font-semibold text-slate-700">-1d</Text>
+                  </Pressable>
+                  <TextInput
+                    value={manualDate}
+                    onChangeText={setManualDate}
+                    placeholder="YYYY-MM-DD"
+                    placeholderTextColor="#94a3b8"
+                    autoCorrect={false}
+                    className="flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-900"
+                  />
+                  <Pressable
+                    onPress={() =>
+                      setManualDate(shiftIsoDate(manualDate || todayDate, 1))
+                    }
+                    className="rounded-xl border border-slate-200 bg-white px-3 py-2.5"
+                  >
+                    <Text className="text-xs font-semibold text-slate-700">+1d</Text>
+                  </Pressable>
+                </View>
+                <View className="flex-row gap-2">
+                  {[
+                    { label: "Hoy", offset: 0 },
+                    { label: "Mañana", offset: 1 },
+                    { label: "+2 días", offset: 2 },
+                    { label: "+3 días", offset: 3 },
+                  ].map((opt) => (
+                    <Pressable
+                      key={opt.label}
+                      onPress={() => setManualDate(shiftIsoDate(todayDate, opt.offset))}
+                      className="rounded-full border border-slate-200 bg-white px-2.5 py-1"
+                    >
+                      <Text className="text-xs text-slate-700">{opt.label}</Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </View>
+
+              <View className="gap-2">
+                <Text className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                  3. Hueco disponible
+                </Text>
+                {manualLoadingSlots ? (
+                  <View className="flex-row items-center gap-2 py-2">
+                    <ActivityIndicator size="small" color="#0f172a" />
+                    <Text className="text-xs text-slate-500">
+                      Consultando huecos libres...
+                    </Text>
+                  </View>
+                ) : manualSlots.length === 0 ? (
+                  <View className="rounded-xl border border-slate-200 bg-white p-3">
+                    <Text className="text-xs text-slate-500">
+                      {manualClosedReason ?? "No hay huecos libres para esta fecha."}
+                    </Text>
+                  </View>
+                ) : (
+                  <View className="flex-row flex-wrap gap-2">
+                    {manualSlots.map((slot) => {
+                      const selected = manualSelectedTime === slot.label;
+                      return (
+                        <Pressable
+                          key={slot.startsAt}
+                          onPress={() => setManualSelectedTime(slot.label)}
+                          className={
+                            selected
+                              ? "rounded-xl bg-slate-900 px-3 py-2"
+                              : "rounded-xl border border-slate-200 bg-white px-3 py-2"
+                          }
+                        >
+                          <Text
+                            className={
+                              selected
+                                ? "text-xs font-semibold text-white"
+                                : "text-xs font-medium text-slate-800"
+                            }
+                          >
+                            {slot.label}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                )}
+              </View>
+
+              <View className="gap-2">
+                <Text className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                  4. Datos del cliente
+                </Text>
+                <TextInput
+                  value={manualName}
+                  onChangeText={setManualName}
+                  placeholder="Nombre del cliente (obligatorio)"
+                  placeholderTextColor="#94a3b8"
+                  className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900"
+                />
+                <TextInput
+                  value={manualPhone}
+                  onChangeText={setManualPhone}
+                  placeholder="Teléfono (opcional)"
+                  placeholderTextColor="#94a3b8"
+                  keyboardType="phone-pad"
+                  className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900"
+                />
+                <TextInput
+                  value={manualNotes}
+                  onChangeText={setManualNotes}
+                  placeholder="Nota breve (opcional)"
+                  placeholderTextColor="#94a3b8"
+                  maxLength={500}
+                  className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900"
+                />
+              </View>
+
+              <Pressable
+                onPress={handleSaveManualAppointment}
+                disabled={savingManual}
+                className={
+                  savingManual
+                    ? "items-center rounded-xl bg-slate-300 py-3.5"
+                    : "items-center rounded-xl bg-slate-900 py-3.5"
+                }
+              >
+                <Text className="text-sm font-semibold text-white">
+                  {savingManual ? "Guardando cita..." : "Confirmar cita manual"}
+                </Text>
+              </Pressable>
+            </ScrollView>
+          </KeyboardAvoidingView>
+        </SafeAreaView>
+      </Modal>
     </SafeAreaView>
   );
 }

@@ -14,7 +14,7 @@ export type MessageRole = z.infer<typeof messageRoleSchema>;
 
 const uuidSchema = z.string().uuid();
 
-const timeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+export const timeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 
 export const isoDateSchema = z
   .string()
@@ -131,6 +131,63 @@ export const createAppointmentInputSchema = z
 
 export type CreateAppointmentInput = z.infer<typeof createAppointmentInputSchema>;
 
+export const createManualAppointmentInputSchema = z
+  .object({
+    businessId: uuidSchema,
+    serviceId: uuidSchema,
+    date: isoDateSchema,
+    time: timeSchema,
+    customerName: z.string().trim().min(2).max(120),
+    customerPhone: z.string().trim().max(30).optional().nullable(),
+    notes: z.string().trim().max(500).optional().nullable(),
+  })
+  .strict();
+
+export type CreateManualAppointmentInput = z.infer<
+  typeof createManualAppointmentInputSchema
+>;
+
+export const createScheduleBlockInputSchema = z
+  .object({
+    businessId: uuidSchema,
+    startDate: isoDateSchema,
+    endDate: isoDateSchema.optional(),
+    allDay: z.boolean().default(true),
+    startTime: timeSchema.optional(),
+    endTime: timeSchema.optional(),
+    reason: z.string().trim().max(200).optional(),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.allDay) {
+      if (val.endDate && val.endDate < val.startDate) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["endDate"],
+          message: "La fecha de fin no puede ser anterior a la de inicio.",
+        });
+      }
+    } else {
+      if (!val.startTime || !val.endTime) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["startTime"],
+          message: "Indica hora de inicio y hora de fin para un bloqueo parcial.",
+        });
+      } else if (val.endTime <= val.startTime) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["endTime"],
+          message: "La hora de fin debe ser posterior a la de inicio.",
+        });
+      }
+    }
+  });
+
+export type CreateScheduleBlockInput = z.infer<
+  typeof createScheduleBlockInputSchema
+>;
+
 export const knowledgeInputSchema = z
   .object({
     businessId: uuidSchema,
@@ -241,6 +298,33 @@ export type Database = {
           ends_at?: string;
           status?: AppointmentStatus;
           notes?: string | null;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
+      schedule_blocks: {
+        Row: {
+          id: string;
+          business_id: string;
+          starts_at: string;
+          ends_at: string;
+          reason: string | null;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          business_id: string;
+          starts_at: string;
+          ends_at: string;
+          reason?: string | null;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          business_id?: string;
+          starts_at?: string;
+          ends_at?: string;
+          reason?: string | null;
           created_at?: string;
         };
         Relationships: [];

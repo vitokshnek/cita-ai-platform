@@ -1,7 +1,11 @@
-
+import { createManualAppointmentInputSchema } from "@cita/shared";
 import { z } from "zod";
 import { requireAdmin } from "@/lib/admin-auth";
-import { calendarDateInTimeZone } from "@/lib/availability";
+import {
+  calendarDateInTimeZone,
+  loadDayAvailability,
+  timeInTimeZone,
+} from "@/lib/availability";
 import { createAdminClient } from "@/lib/supabase";
 
 export const runtime = "nodejs";
@@ -14,16 +18,30 @@ const cancelRequestSchema = z.object({
   status: z.enum(["cancelled"]),
 });
 
-function timeInTimeZone(date: Date, timeZone: string): string {
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone,
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).formatToParts(date);
-  const hour = parts.find((part) => part.type === "hour")?.value ?? "00";
-  const minute = parts.find((part) => part.type === "minute")?.value ?? "00";
-  return `${hour === "24" ? "00" : hour}:${minute}`;
+function normalizeOptionalManualPhone(raw: string | null | undefined): {
+  valid: boolean;
+  value: string | null;
+} {
+  if (typeof raw !== "string" || !raw.trim()) {
+    return { valid: true, value: null };
+  }
+  const trimmed = raw.trim();
+  if (/[a-zA-Z]/.test(trimmed)) {
+    return { valid: false, value: null };
+  }
+  const hasPlus = trimmed.startsWith("+");
+  let digits = trimmed.replace(/\D/g, "");
+  const hasDoubleZero = !hasPlus && digits.startsWith("00");
+  if (hasDoubleZero) {
+    digits = digits.slice(2);
+  }
+  if (digits.length < 6 || digits.length > 15) {
+    return { valid: false, value: null };
+  }
+  return {
+    valid: true,
+    value: hasPlus || hasDoubleZero ? `+${digits}` : digits,
+  };
 }
 
 export async function GET(request: Request) {
@@ -62,7 +80,8 @@ export async function GET(request: Request) {
     supabase
       .from("services")
       .select("id, name, duration_minutes")
-      .eq("business_id", businessId),
+      .eq("business_id", businessId)
+      .order("name", { ascending: true }),
     supabase
       .from("appointments")
       .select(
@@ -96,12 +115,17 @@ export async function GET(request: Request) {
       : "Clínica Dental";
 
   const servicesMap = new Map<string, { name: string; duration: number }>();
-  for (const service of services ?? []) {
+  const formattedServices = (services ?? []).map((service) => {
     servicesMap.set(service.id, {
       name: service.name,
       duration: service.duration_minutes,
     });
-  }
+    return {
+      id: service.id,
+      name: service.name,
+      durationMinutes: service.duration_minutes,
+    };
+  });
 
   const formatted = (appointments ?? []).map((row) => {
     const start = new Date(row.starts_at);
@@ -125,8 +149,128 @@ export async function GET(request: Request) {
     ok: true,
     businessName,
     timeZone,
+    services: formattedServices,
     appointments: formatted,
   });
+}
+
+export async function POST(request: Request) {
+  const unauthorized = requireAdmin(request);
+  if (unauthorized) return unauthorized;
+
+  const parsed = createManualAppointmentInputSchema.safeParse(
+    await request.json().catch(() => null),
+  );
+  if (!parsed.success) {
+    const firstIssue = parsed.error.issues[0]?.message;
+    return Response.json(
+      { ok: false, error: firstIssue ?? "Datos inválidos para crear la cita." },
+      { status: 400 },
+    );
+  }
+
+  const { businessId, serviceId, date, time, customerName, customerPhone, notes } =
+    parsed.data;
+
+  const phoneResult = normalizeOptionalManualPhone(customerPhone);
+  if (!phoneResult.valid) {
+    return Response.json(
+      { ok: false, error: "El teléfono indicado no es válido (usa 6 a 15 dígitos)." },
+      { status: 400 },
+    );
+  }
+
+  let supabase;
+  try {
+    supabase = createAdminClient();
+  } catch (error) {
+    console.error("[/api/appointments] createAdminClient error:", error);
+    return Response.json(
+      { ok: false, error: "Error de configuración de Supabase." },
+      { status: 500 },
+    );
+  }
+
+  const availability = await loadDayAvailability(supabase, {
+    businessId,
+    serviceId,
+    date,
+  });
+  if (!availability.ok) {
+    return Response.json(
+      { ok: false, error: availability.message },
+      { status: availability.code === "not_found" ? 404 : 500 },
+    );
+  }
+
+  const slot = availability.slots.find((item) => item.label === time);
+  if (!slot) {
+    return Response.json(
+      {
+        ok: false,
+        error:
+          availability.closedReason ??
+          "Esa hora ya no está libre. Elige otro hueco disponible.",
+      },
+      { status: 409 },
+    );
+  }
+
+  const cleanNotes = notes?.trim() ? notes.trim() : null;
+
+  const { data: created, error: insertError } = await supabase
+    .from("appointments")
+    .insert({
+      business_id: businessId,
+      service_id: serviceId,
+      customer_name: customerName.trim(),
+      customer_phone: phoneResult.value,
+      notes: cleanNotes,
+      starts_at: slot.startsAt,
+      ends_at: slot.endsAt,
+      status: "confirmed",
+    })
+    .select(
+      "id, service_id, customer_name, customer_phone, notes, starts_at, ends_at, status",
+    )
+    .single();
+
+  if (insertError?.code === "23P01") {
+    return Response.json(
+      { ok: false, error: "Ese hueco acaba de ocuparse. Actualiza los huecos." },
+      { status: 409 },
+    );
+  }
+
+  if (insertError || !created) {
+    console.error("[/api/appointments] POST error:", insertError);
+    return Response.json(
+      { ok: false, error: "No se pudo guardar la cita manual." },
+      { status: 500 },
+    );
+  }
+
+  const start = new Date(created.starts_at);
+  const end = new Date(created.ends_at);
+
+  return Response.json(
+    {
+      ok: true,
+      appointment: {
+        id: created.id,
+        customerName: created.customer_name,
+        customerPhone: created.customer_phone ?? null,
+        notes: created.notes ?? null,
+        status: created.status,
+        serviceName: availability.serviceName,
+        durationMinutes: availability.durationMinutes,
+        date: calendarDateInTimeZone(start, availability.timeZone),
+        startTime: timeInTimeZone(start, availability.timeZone),
+        endTime: timeInTimeZone(end, availability.timeZone),
+      },
+    },
+    { status: 201 },
+  );
 }
 
 export async function PATCH(request: Request) {
