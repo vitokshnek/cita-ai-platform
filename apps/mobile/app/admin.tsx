@@ -74,6 +74,7 @@ type WeekDraft = Record<Weekday, DayDraft>;
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 const PRICE_RE = /^\d+([.,]\d{1,2})?$/;
+const EMAIL_RE = /^[^\s@<>\r\n]+@[^\s@<>\r\n]+\.[^\s@<>\r\n]{2,}$/;
 const QUICK_BLOCK_REASONS = ["Festivo", "Vacaciones", "Reunión", "Médico"];
 
 const WEEKDAY_ITEMS: ReadonlyArray<{ key: Weekday; label: string }> = [
@@ -220,6 +221,7 @@ export default function AdminScreen() {
   const [manualSelectedTime, setManualSelectedTime] = useState<string>("");
   const [manualName, setManualName] = useState("");
   const [manualPhone, setManualPhone] = useState("");
+  const [manualEmail, setManualEmail] = useState("");
   const [manualNotes, setManualNotes] = useState("");
   const [manualError, setManualError] = useState<string | null>(null);
   const [savingManual, setSavingManual] = useState(false);
@@ -426,6 +428,7 @@ export default function AdminScreen() {
     setManualSelectedTime("");
     setManualName("");
     setManualPhone("");
+    setManualEmail("");
     setManualNotes("");
     setManualError(null);
     setManualModalOpen(true);
@@ -467,6 +470,12 @@ export default function AdminScreen() {
       return;
     }
 
+    const trimmedEmail = manualEmail.trim();
+    if (trimmedEmail && !EMAIL_RE.test(trimmedEmail)) {
+      setManualError("El email indicado no tiene un formato válido.");
+      return;
+    }
+
     setSavingManual(true);
     setManualError(null);
 
@@ -477,6 +486,7 @@ export default function AdminScreen() {
         time: manualSelectedTime,
         customerName: manualName,
         customerPhone: trimmedPhone,
+        customerEmail: trimmedEmail || undefined,
         notes: manualNotes,
       });
       setAppointments((prev) =>
@@ -918,6 +928,8 @@ export default function AdminScreen() {
                           ...row,
                           customerName: updated.customerName,
                           customerPhone: null,
+                          customerEmail: null,
+                          reminderSentAt: null,
                           notes: null,
                           status: updated.status,
                         }
@@ -1357,6 +1369,7 @@ export default function AdminScreen() {
                           const isAnonymized =
                             item.customerName === "Cliente anonimizado" &&
                             !item.customerPhone &&
+                            !item.customerEmail &&
                             !item.notes;
 
                           return (
@@ -1404,6 +1417,12 @@ export default function AdminScreen() {
                                   ? ` · ${item.customerPhone}`
                                   : ""}
                               </Text>
+
+                              {item.customerEmail ? (
+                                <Text className="text-xs text-slate-600">
+                                  {`Email: ${item.customerEmail}${item.reminderSentAt ? " · Recordatorio enviado" : ""}`}
+                                </Text>
+                              ) : null}
 
                               {item.notes ? (
                                 <Text className="text-xs text-slate-500">
@@ -2280,6 +2299,16 @@ export default function AdminScreen() {
                   placeholder="Teléfono (obligatorio)"
                   placeholderTextColor="#94a3b8"
                   keyboardType="phone-pad"
+                  className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900"
+                />
+                <TextInput
+                  value={manualEmail}
+                  onChangeText={setManualEmail}
+                  placeholder="Email (opcional, para recordatorio)"
+                  placeholderTextColor="#94a3b8"
+                  keyboardType="email-address"
+                  autoCapitalize="none"
+                  autoCorrect={false}
                   className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900"
                 />
                 <TextInput

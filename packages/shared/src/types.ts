@@ -16,6 +16,18 @@ const uuidSchema = z.string().uuid();
 
 export const timeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 
+export const CUSTOMER_EMAIL_REGEX =
+  /^[^\s@<>\r\n]+@[^\s@<>\r\n]+\.[^\s@<>\r\n]{2,}$/;
+
+export const customerEmailSchema = z
+  .string()
+  .trim()
+  .max(254, "El email es demasiado largo.")
+  .refine(
+    (value) => CUSTOMER_EMAIL_REGEX.test(value),
+    "El email no tiene un formato válido.",
+  );
+
 export const WEEKDAYS = [
   "monday",
   "tuesday",
@@ -233,6 +245,9 @@ export const createAppointmentInputSchema = z
       .max(30)
       .optional()
       .describe("Teléfono de contacto, si el cliente lo ha dado."),
+    customerEmail: customerEmailSchema
+      .optional()
+      .describe("Email opcional del cliente para confirmación y recordatorio."),
     notes: z.string().trim().max(500).optional().describe("Nota breve opcional."),
   })
   .strict();
@@ -251,6 +266,7 @@ export const createManualAppointmentInputSchema = z
       .trim()
       .min(1, "El teléfono de contacto es obligatorio.")
       .max(30),
+    customerEmail: z.string().trim().max(254).optional().nullable(),
     notes: z.string().trim().max(500).optional().nullable(),
   })
   .strict();
@@ -394,6 +410,8 @@ export type Database = {
           service_id: string;
           customer_name: string;
           customer_phone: string | null;
+          customer_email: string | null;
+          reminder_sent_at: string | null;
           starts_at: string;
           ends_at: string;
           status: AppointmentStatus;
@@ -406,6 +424,8 @@ export type Database = {
           service_id: string;
           customer_name: string;
           customer_phone?: string | null;
+          customer_email?: string | null;
+          reminder_sent_at?: string | null;
           starts_at: string;
           ends_at: string;
           status?: AppointmentStatus;
@@ -418,6 +438,8 @@ export type Database = {
           service_id?: string;
           customer_name?: string;
           customer_phone?: string | null;
+          customer_email?: string | null;
+          reminder_sent_at?: string | null;
           starts_at?: string;
           ends_at?: string;
           status?: AppointmentStatus;

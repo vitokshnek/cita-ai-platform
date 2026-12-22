@@ -17,6 +17,11 @@ import {
   type AvailableSlot,
 } from "@/lib/availability";
 import { embedText } from "@/lib/embeddings";
+import {
+  isEmailConfigured,
+  normalizeAndValidateEmail,
+  sendAppointmentEmail,
+} from "@/lib/email";
 import { sendAdminPushNotification } from "@/lib/push";
 import { consumeRateLimit, getClientIpHash } from "@/lib/rate-limit";
 import { createAdminClient } from "@/lib/supabase";
@@ -75,6 +80,13 @@ const createAppointmentToolSchema = z.object({
     .describe(
       "Teléfono de contacto obligatorio facilitado por el cliente (9 a 15 dígitos, con prefijo + opcional). Nunca inventes ni uses números ficticios.",
     ),
+  customerEmail: z
+    .string()
+    .optional()
+    .nullable()
+    .describe(
+      "Correo electrónico opcional del cliente para enviar confirmación y recordatorio. Nunca lo inventes ni bloquees la reserva si no lo facilita.",
+    ),
   notes: z.string().optional().nullable(),
 });
 
@@ -128,6 +140,7 @@ type ServiceSummary = {
 
 type PromptContext = {
   businessId: string;
+  businessName: string;
   timeZone: string;
   todayDate: string;
   todayWeekday: string;
@@ -216,12 +229,14 @@ Horarios:
 
 Reservas:
 - Tanto el nombre como el teléfono de contacto del cliente son OBLIGATORIOS para reservar. Si falta el nombre o el teléfono, pídelos antes de mostrar el resumen de confirmación y NUNCA llames a create_appointment ni inventes un número ficticio.
+- El correo electrónico (customerEmail) es OPCIONAL: al pedir datos o mostrar el resumen, puedes preguntar brevemente si desea añadir su email para recibir confirmación y recordatorio, pero nunca bloquees la reserva si prefiere no darlo ni inventes un correo.
 - Antes de llamar a create_appointment por primera vez, resume servicio, fecha (YYYY-MM-DD), hora local (HH:mm), nombre y teléfono del cliente, y pide confirmación explícita.
 - NUNCA uses verbos en pasado ni afirmes que la cita ya está reservada o confirmada ("He reservado", "Está confirmada") antes de que create_appointment devuelva ok: true. Al pedir confirmación escribe siempre en condicional o propuesta (por ejemplo: "Resumen de la reserva: ... ¿Confirmas esta cita?").
 - Si en tu mensaje inmediatamente anterior ya resumiste servicio, fecha, hora, nombre y teléfono del cliente pidiendo confirmación para reservar, y el cliente responde afirmativamente ("sí", "vale", "confirmo", "ok", "de acuerdo", "perfecto") sin cambiar ningún dato, NO vuelvas a pedir confirmación ni vuelvas a llamar a check_availability: llama directamente a create_appointment en ese mismo turno con el serviceId, date (YYYY-MM-DD), time (HH:mm), customerName y customerPhone del resumen.
 - Si el cliente añade o cambia cualquier dato (por ejemplo, indica un nombre distinto, un teléfono o una nueva hora), resume primero los datos completos y pide confirmación antes de llamar a create_appointment.
 - Si create_appointment devuelve ok: false junto con availableSlots, explica brevemente que esa hora no está disponible y ofrece únicamente horas exactas de availableSlots.
 - Si create_appointment devuelve code: "invalid_phone", explica brevemente que el teléfono no parece válido y pide al cliente un número real de contacto (por ejemplo, 9 dígitos o formato internacional con +).
+- Si create_appointment devuelve code: "invalid_email", explica brevemente que el email no parece válido y pregunta si prefiere corregirlo o reservar sin email.
 - Si create_appointment devuelve code: "phone_limit", explica claramente que ya se alcanzó el máximo de ${MAX_ACTIVE_APPOINTMENTS_PER_PHONE} citas activas para ese teléfono y sugiere cancelar/reprogramar una existente o llamar al negocio. No vuelvas a reintentar create_appointment en este turno.
 - Si create_appointment indica solapamiento (code: "overlap"), discúlpate brevemente, llama a check_availability para esa fecha y ofrece solo los huecos nuevos.
 
@@ -511,6 +526,7 @@ export async function POST(request: Request) {
           time,
           customerName,
           customerPhone,
+          customerEmail,
           notes,
         }) => {
           const denied = denyForeignBusiness(requestedBusinessId, businessId);
@@ -601,6 +617,20 @@ export async function POST(request: Request) {
               };
             }
 
+            const rawEmail = cleanOptional(customerEmail);
+            let normalizedEmail: string | null = null;
+            if (rawEmail) {
+              normalizedEmail = normalizeAndValidateEmail(rawEmail);
+              if (!normalizedEmail) {
+                return {
+                  ok: false as const,
+                  code: "invalid_email" as const,
+                  message:
+                    "El email indicado no tiene un formato válido. Pide al cliente revisarlo o confirma si prefiere reservar sin email.",
+                };
+              }
+            }
+
             const cleanNotes = cleanOptional(notes);
 
             const validated = createAppointmentInputSchema.safeParse({
@@ -609,6 +639,7 @@ export async function POST(request: Request) {
               startsAt: slot.startsAt,
               customerName: customerName.trim(),
               customerPhone: normalizedPhone,
+              ...(normalizedEmail ? { customerEmail: normalizedEmail } : {}),
               ...(cleanNotes ? { notes: cleanNotes } : {}),
             });
 
@@ -630,12 +661,15 @@ export async function POST(request: Request) {
                 service_id: validated.data.serviceId,
                 customer_name: validated.data.customerName,
                 customer_phone: validated.data.customerPhone ?? normalizedPhone,
+                customer_email: normalizedEmail,
                 notes: validated.data.notes ?? null,
                 starts_at: slot.startsAt,
                 ends_at: slot.endsAt,
                 status: "confirmed",
               })
-              .select("id, starts_at, ends_at, status, customer_name, customer_phone")
+              .select(
+                "id, starts_at, ends_at, status, customer_name, customer_phone, customer_email",
+              )
               .single();
 
             if (error?.code === "23P01") {
@@ -674,6 +708,19 @@ export async function POST(request: Request) {
               },
             });
 
+            if (data.customer_email && isEmailConfigured()) {
+              await sendAppointmentEmail({
+                kind: "created",
+                to: data.customer_email,
+                customerName: data.customer_name,
+                businessName: promptContext.businessName,
+                serviceName: createdServiceName,
+                date,
+                time: slot.label,
+                timeZone: availability.timeZone,
+              });
+            }
+
             return {
               ok: true as const,
               appointment: {
@@ -684,6 +731,7 @@ export async function POST(request: Request) {
                 status: data.status,
                 customerName: data.customer_name,
                 customerPhone: data.customer_phone,
+                ...(data.customer_email ? { customerEmail: data.customer_email } : {}),
               },
             };
           } catch (error) {
@@ -812,7 +860,7 @@ export async function POST(request: Request) {
               .eq("id", match.id)
               .eq("business_id", businessId)
               .eq("status", "confirmed")
-              .select("id, service_id, customer_name, starts_at, status")
+              .select("id, service_id, customer_name, customer_email, starts_at, status")
               .single();
 
             if (updateError || !updated) {
@@ -832,6 +880,19 @@ export async function POST(request: Request) {
                 screen: "/admin",
               },
             });
+
+            if (updated.customer_email && isEmailConfigured()) {
+              await sendAppointmentEmail({
+                kind: "cancelled",
+                to: updated.customer_email,
+                customerName: updated.customer_name,
+                businessName: promptContext.businessName,
+                serviceName: cancelledServiceName,
+                date,
+                time: normalizedTime,
+                timeZone: promptContext.timeZone,
+              });
+            }
 
             return {
               ok: true as const,
@@ -963,11 +1024,14 @@ export async function POST(request: Request) {
               .update({
                 starts_at: slot.startsAt,
                 ends_at: slot.endsAt,
+                reminder_sent_at: null,
               })
               .eq("id", match.id)
               .eq("business_id", businessId)
               .eq("status", "confirmed")
-              .select("id, service_id, customer_name, starts_at, ends_at, status")
+              .select(
+                "id, service_id, customer_name, customer_email, starts_at, ends_at, status",
+              )
               .single();
 
             if (updateError?.code === "23P01") {
@@ -1001,6 +1065,21 @@ export async function POST(request: Request) {
                 screen: "/admin",
               },
             });
+
+            if (updated.customer_email && isEmailConfigured()) {
+              await sendAppointmentEmail({
+                kind: "rescheduled",
+                to: updated.customer_email,
+                customerName: updated.customer_name,
+                businessName: promptContext.businessName,
+                serviceName: rescheduledServiceName,
+                date: newDate,
+                time: slot.label,
+                timeZone: availability.timeZone,
+                previousDate: currentDate,
+                previousTime: normalizedCurrentTime,
+              });
+            }
 
             return {
               ok: true as const,
@@ -1036,7 +1115,7 @@ async function loadPromptContext(
     await Promise.all([
       supabase
         .from("businesses")
-        .select("timezone, working_hours")
+        .select("name, timezone, working_hours")
         .eq("id", businessId)
         .maybeSingle(),
       supabase
@@ -1067,6 +1146,7 @@ async function loadPromptContext(
 
   return {
     businessId,
+    businessName: business?.name?.trim() || "Cita",
     timeZone,
     todayDate,
     todayWeekday,

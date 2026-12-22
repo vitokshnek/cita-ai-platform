@@ -7,6 +7,8 @@ type AppointmentItem = {
   id: string;
   customerName: string;
   customerPhone: string | null;
+  customerEmail?: string | null;
+  reminderSentAt?: string | null;
   notes: string | null;
   status: string;
   serviceName: string;
@@ -890,6 +892,35 @@ export default function AdminPage() {
                           Tel: {appt.customerPhone}
                         </div>
                       )}
+                      {appt.customerEmail && (
+                        <div
+                          style={{
+                            fontSize: "12px",
+                            color: "#64748b",
+                            marginTop: "2px",
+                            display: "flex",
+                            flexWrap: "wrap",
+                            gap: "6px",
+                            alignItems: "center",
+                          }}
+                        >
+                          <span>Email: {appt.customerEmail}</span>
+                          {appt.reminderSentAt && (
+                            <span
+                              style={{
+                                fontSize: "10px",
+                                fontWeight: 600,
+                                padding: "1px 6px",
+                                borderRadius: "999px",
+                                backgroundColor: "#e0f2fe",
+                                color: "#0369a1",
+                              }}
+                            >
+                              Recordatorio enviado
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </div>
 
                     <div
@@ -924,6 +955,7 @@ export default function AdminPage() {
                       )}
                       {(appt.customerName !== "Cliente anonimizado" ||
                         Boolean(appt.customerPhone) ||
+                        Boolean(appt.customerEmail) ||
                         Boolean(appt.notes)) && (
                         <button
                           type="button"

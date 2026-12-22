@@ -6,6 +6,11 @@ import {
   loadDayAvailability,
   timeInTimeZone,
 } from "@/lib/availability";
+import {
+  isEmailConfigured,
+  normalizeAndValidateEmail,
+  sendAppointmentEmail,
+} from "@/lib/email";
 import { createAdminClient } from "@/lib/supabase";
 
 export const runtime = "nodejs";
@@ -102,7 +107,7 @@ export async function GET(request: Request) {
     supabase
       .from("appointments")
       .select(
-        "id, service_id, customer_name, customer_phone, notes, starts_at, ends_at, status",
+        "id, service_id, customer_name, customer_phone, customer_email, reminder_sent_at, notes, starts_at, ends_at, status",
       )
       .eq("business_id", businessId)
       .order("starts_at", { ascending: true })
@@ -156,6 +161,8 @@ export async function GET(request: Request) {
       id: row.id,
       customerName: row.customer_name,
       customerPhone: row.customer_phone ?? null,
+      customerEmail: row.customer_email ?? null,
+      reminderSentAt: row.reminder_sent_at ?? null,
       notes: row.notes ?? null,
       status: row.status,
       serviceName: svc?.name ?? "Servicio",
@@ -190,8 +197,16 @@ export async function POST(request: Request) {
     );
   }
 
-  const { businessId, serviceId, date, time, customerName, customerPhone, notes } =
-    parsed.data;
+  const {
+    businessId,
+    serviceId,
+    date,
+    time,
+    customerName,
+    customerPhone,
+    customerEmail,
+    notes,
+  } = parsed.data;
 
   const normalizedPhone = normalizeAndValidateManualPhone(customerPhone);
   if (!normalizedPhone) {
@@ -243,6 +258,20 @@ export async function POST(request: Request) {
   }
 
   const cleanNotes = notes?.trim() ? notes.trim() : null;
+  const rawEmail = customerEmail?.trim() ?? "";
+  let normalizedEmail: string | null = null;
+  if (rawEmail) {
+    normalizedEmail = normalizeAndValidateEmail(rawEmail);
+    if (!normalizedEmail) {
+      return Response.json(
+        {
+          ok: false,
+          error: "El email indicado no tiene un formato válido.",
+        },
+        { status: 400 },
+      );
+    }
+  }
 
   const { data: created, error: insertError } = await supabase
     .from("appointments")
@@ -251,13 +280,14 @@ export async function POST(request: Request) {
       service_id: serviceId,
       customer_name: customerName.trim(),
       customer_phone: normalizedPhone,
+      customer_email: normalizedEmail,
       notes: cleanNotes,
       starts_at: slot.startsAt,
       ends_at: slot.endsAt,
       status: "confirmed",
     })
     .select(
-      "id, service_id, customer_name, customer_phone, notes, starts_at, ends_at, status",
+      "id, service_id, customer_name, customer_phone, customer_email, reminder_sent_at, notes, starts_at, ends_at, status",
     )
     .single();
 
@@ -278,6 +308,26 @@ export async function POST(request: Request) {
 
   const start = new Date(created.starts_at);
   const end = new Date(created.ends_at);
+  const localDate = calendarDateInTimeZone(start, availability.timeZone);
+  const localStartTime = timeInTimeZone(start, availability.timeZone);
+
+  if (created.customer_email && isEmailConfigured()) {
+    const { data: biz } = await supabase
+      .from("businesses")
+      .select("name")
+      .eq("id", businessId)
+      .maybeSingle();
+    await sendAppointmentEmail({
+      kind: "created",
+      to: created.customer_email,
+      customerName: created.customer_name,
+      businessName: biz?.name?.trim() || "Cita",
+      serviceName: availability.serviceName,
+      date: localDate,
+      time: localStartTime,
+      timeZone: availability.timeZone,
+    });
+  }
 
   return Response.json(
     {
@@ -286,12 +336,14 @@ export async function POST(request: Request) {
         id: created.id,
         customerName: created.customer_name,
         customerPhone: created.customer_phone ?? null,
+        customerEmail: created.customer_email ?? null,
+        reminderSentAt: created.reminder_sent_at ?? null,
         notes: created.notes ?? null,
         status: created.status,
         serviceName: availability.serviceName,
         durationMinutes: availability.durationMinutes,
-        date: calendarDateInTimeZone(start, availability.timeZone),
-        startTime: timeInTimeZone(start, availability.timeZone),
+        date: localDate,
+        startTime: localStartTime,
         endTime: timeInTimeZone(end, availability.timeZone),
       },
     },
@@ -358,12 +410,16 @@ export async function PATCH(request: Request) {
       .update({
         customer_name: "Cliente anonimizado",
         customer_phone: null,
+        customer_email: null,
+        reminder_sent_at: null,
         notes: null,
         ...(cancelIfFuture ? { status: "cancelled" as const } : {}),
       })
       .eq("id", appointmentId)
       .eq("business_id", businessId)
-      .select("id, status, customer_name, customer_phone, notes")
+      .select(
+        "id, status, customer_name, customer_phone, customer_email, reminder_sent_at, notes",
+      )
       .single();
 
     if (updateError || !updated) {
@@ -381,6 +437,8 @@ export async function PATCH(request: Request) {
         status: updated.status,
         customerName: updated.customer_name,
         customerPhone: updated.customer_phone,
+        customerEmail: updated.customer_email,
+        reminderSentAt: updated.reminder_sent_at,
         notes: updated.notes,
       },
     });
@@ -396,7 +454,7 @@ export async function PATCH(request: Request) {
     .eq("id", appointmentId)
     .eq("business_id", businessId)
     .eq("status", "confirmed")
-    .select("id, status")
+    .select("id, status, service_id, customer_name, customer_email, starts_at")
     .maybeSingle();
 
   if (error) {
@@ -414,5 +472,35 @@ export async function PATCH(request: Request) {
     );
   }
 
-  return Response.json({ ok: true, appointment: data });
+  if (data.customer_email && isEmailConfigured()) {
+    const [{ data: biz }, { data: svc }] = await Promise.all([
+      supabase
+        .from("businesses")
+        .select("name, timezone")
+        .eq("id", businessId)
+        .maybeSingle(),
+      supabase
+        .from("services")
+        .select("name")
+        .eq("id", data.service_id)
+        .maybeSingle(),
+    ]);
+    const tz = biz?.timezone || "Europe/Madrid";
+    const start = new Date(data.starts_at);
+    await sendAppointmentEmail({
+      kind: "cancelled",
+      to: data.customer_email,
+      customerName: data.customer_name,
+      businessName: biz?.name?.trim() || "Cita",
+      serviceName: svc?.name ?? "Cita",
+      date: calendarDateInTimeZone(start, tz),
+      time: timeInTimeZone(start, tz),
+      timeZone: tz,
+    });
+  }
+
+  return Response.json({
+    ok: true,
+    appointment: { id: data.id, status: data.status },
+  });
 }

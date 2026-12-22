@@ -37,6 +37,8 @@ export interface AdminAppointment {
   id: string;
   customerName: string;
   customerPhone: string | null;
+  customerEmail?: string | null;
+  reminderSentAt?: string | null;
   notes: string | null;
   status: string;
   serviceName: string;
@@ -427,6 +429,7 @@ export async function createManualAppointment(input: {
   time: string;
   customerName: string;
   customerPhone: string;
+  customerEmail?: string;
   notes?: string;
 }): Promise<AdminAppointment> {
   const data = await requestJson<{
@@ -441,6 +444,7 @@ export async function createManualAppointment(input: {
       time: input.time,
       customerName: input.customerName.trim(),
       customerPhone: input.customerPhone.trim(),
+      customerEmail: input.customerEmail?.trim() || null,
       notes: input.notes?.trim() || null,
     },
   });
