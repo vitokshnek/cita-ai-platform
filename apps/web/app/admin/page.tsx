@@ -18,6 +18,22 @@ type AppointmentItem = {
   endTime: string;
 };
 
+type ServiceItem = {
+  id: string;
+  name: string;
+  durationMinutes: number;
+  priceEur: number;
+  description: string | null;
+  isActive: boolean;
+  createdAt: string;
+};
+
+type AvailabilitySlot = {
+  label: string;
+  startsAt?: string;
+  endsAt?: string;
+};
+
 type KnowledgeChunk = {
   id: string;
   content: string;
@@ -31,9 +47,77 @@ type AuthState =
   | "authenticated";
 
 const DEFAULT_BUSINESS_ID = "c2765808-2911-4615-a6d9-85e8db1401d8";
+const DEFAULT_TIME_ZONE = "Europe/Madrid";
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+const TIME_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
+const CUSTOMER_EMAIL_REGEX =
+  /^[^\s@<>\r\n]+@[^\s@<>\r\n]+\.[^\s@<>\r\n]{2,}$/;
+
+function isValidIsoDate(value: string): boolean {
+  if (!ISO_DATE_REGEX.test(value)) return false;
+  const [year, month, day] = value.split("-").map(Number);
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  return (
+    parsed.getUTCFullYear() === year &&
+    parsed.getUTCMonth() === month - 1 &&
+    parsed.getUTCDate() === day
+  );
+}
+
+function todayInTimeZone(timeZone: string): string {
+  const format = (tz?: string) => {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      ...(tz ? { timeZone: tz } : {}),
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(new Date());
+    const year = parts.find((p) => p.type === "year")?.value ?? "";
+    const month = parts.find((p) => p.type === "month")?.value ?? "";
+    const day = parts.find((p) => p.type === "day")?.value ?? "";
+    return `${year}-${month}-${day}`;
+  };
+  try {
+    return format(timeZone);
+  } catch {
+    return format();
+  }
+}
+
+function normalizeAndValidateManualPhone(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || /[a-zA-Z]/.test(trimmed)) {
+    return null;
+  }
+  const hasPlus = trimmed.startsWith("+");
+  let digits = trimmed.replace(/\D/g, "");
+  const hasDoubleZero = !hasPlus && digits.startsWith("00");
+  if (hasDoubleZero) {
+    digits = digits.slice(2);
+  }
+  if (digits.length < 9 || digits.length > 15) {
+    return null;
+  }
+  if (/^(\d)\1+$/.test(digits)) {
+    return null;
+  }
+  if (
+    digits === "123456789" ||
+    digits === "987654321" ||
+    digits === "012345678" ||
+    digits === "1234567890"
+  ) {
+    return null;
+  }
+  return hasPlus || hasDoubleZero ? `+${digits}` : digits;
+}
+
+function formatPriceEur(price: number): string {
+  return Number.isInteger(price) ? `${price} €` : `${price.toFixed(2)} €`;
+}
 
 export default function AdminPage() {
   const [authState, setAuthState] = useState<AuthState>("checking");
@@ -44,7 +128,9 @@ export default function AdminPage() {
   const [businessId, setBusinessId] = useState(DEFAULT_BUSINESS_ID);
   const [showConfig, setShowConfig] = useState(false);
   const [businessName, setBusinessName] = useState("Clínica Dental");
+  const [businessTimeZone, setBusinessTimeZone] = useState(DEFAULT_TIME_ZONE);
 
+  const [services, setServices] = useState<ServiceItem[]>([]);
   const [appointments, setAppointments] = useState<AppointmentItem[]>([]);
   const [agendaLoading, setAgendaLoading] = useState(false);
   const [agendaError, setAgendaError] = useState<string | null>(null);
@@ -52,12 +138,46 @@ export default function AdminPage() {
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [anonymizingId, setAnonymizingId] = useState<string | null>(null);
 
+  const [isManualOpen, setIsManualOpen] = useState(false);
+  const [manualServiceId, setManualServiceId] = useState("");
+  const [manualDate, setManualDate] = useState("");
+  const [manualTime, setManualTime] = useState("");
+  const [manualSlots, setManualSlots] = useState<AvailabilitySlot[]>([]);
+  const [manualClosedReason, setManualClosedReason] = useState<string | null>(
+    null,
+  );
+  const [slotsLoading, setSlotsLoading] = useState(false);
+  const [slotsError, setSlotsError] = useState<string | null>(null);
+  const [slotsReloadTick, setSlotsReloadTick] = useState(0);
+  const [manualCustomerName, setManualCustomerName] = useState("");
+  const [manualCustomerPhone, setManualCustomerPhone] = useState("");
+  const [manualCustomerEmail, setManualCustomerEmail] = useState("");
+  const [manualNotes, setManualNotes] = useState("");
+  const [manualSubmitting, setManualSubmitting] = useState(false);
+  const [manualError, setManualError] = useState<string | null>(null);
+
   const [chunks, setChunks] = useState<KnowledgeChunk[]>([]);
   const [knowledgeLoading, setKnowledgeLoading] = useState(false);
   const [knowledgeError, setKnowledgeError] = useState<string | null>(null);
   const [newChunkText, setNewChunkText] = useState("");
   const [savingChunk, setSavingChunk] = useState(false);
   const [deletingChunkId, setDeletingChunkId] = useState<string | null>(null);
+
+  const clearManualState = useCallback(() => {
+    setIsManualOpen(false);
+    setManualServiceId("");
+    setManualDate("");
+    setManualTime("");
+    setManualSlots([]);
+    setManualClosedReason(null);
+    setSlotsLoading(false);
+    setSlotsError(null);
+    setManualCustomerName("");
+    setManualCustomerPhone("");
+    setManualCustomerEmail("");
+    setManualNotes("");
+    setManualError(null);
+  }, []);
 
   useEffect(() => {
     const saved = window.localStorage.getItem("cita_business_id")?.trim();
@@ -96,10 +216,13 @@ export default function AdminPage() {
 
   const handleUnauthorized = useCallback(() => {
     setAppointments([]);
+    setServices([]);
     setChunks([]);
+    setBusinessTimeZone(DEFAULT_TIME_ZONE);
+    clearManualState();
     setAuthState("unauthenticated");
     setAuthError("Sesión caducada. Inicia sesión de nuevo.");
-  }, []);
+  }, [clearManualState]);
 
   const loadAppointments = useCallback(
     async (idToLoad: string) => {
@@ -122,6 +245,8 @@ export default function AdminPage() {
         const data = (await res.json().catch(() => null)) as {
           ok?: boolean;
           businessName?: string;
+          timeZone?: string;
+          services?: ServiceItem[];
           appointments?: AppointmentItem[];
           error?: string;
         } | null;
@@ -133,6 +258,12 @@ export default function AdminPage() {
         }
 
         if (data.businessName) setBusinessName(data.businessName);
+        if (typeof data.timeZone === "string" && data.timeZone.trim()) {
+          setBusinessTimeZone(data.timeZone.trim());
+        } else {
+          setBusinessTimeZone(DEFAULT_TIME_ZONE);
+        }
+        setServices(Array.isArray(data.services) ? data.services : []);
         setAppointments(data.appointments ?? []);
       } catch (err) {
         setAgendaError(
@@ -195,9 +326,151 @@ export default function AdminPage() {
     void loadKnowledge(businessId);
   }, [authState, businessId, loadAppointments, loadKnowledge]);
 
+  useEffect(() => {
+    if (!isManualOpen) return;
+    const currentActive = services.filter((service) => service.isActive);
+    if (currentActive.length === 0) {
+      if (manualServiceId) setManualServiceId("");
+      return;
+    }
+    if (!currentActive.some((service) => service.id === manualServiceId)) {
+      setManualServiceId(currentActive[0].id);
+    }
+  }, [isManualOpen, services, manualServiceId]);
+
+  useEffect(() => {
+    if (!isManualOpen || authState !== "authenticated") return;
+    const trimmedBusinessId = businessId.trim();
+    if (
+      !UUID_REGEX.test(trimmedBusinessId) ||
+      !UUID_REGEX.test(manualServiceId) ||
+      !isValidIsoDate(manualDate)
+    ) {
+      setManualSlots([]);
+      setManualClosedReason(null);
+      setManualTime("");
+      setSlotsLoading(false);
+      setSlotsError(null);
+      return;
+    }
+
+    const controller = new AbortController();
+    setSlotsLoading(true);
+    setSlotsError(null);
+    setManualClosedReason(null);
+
+    const query = new URLSearchParams({
+      businessId: trimmedBusinessId,
+      serviceId: manualServiceId,
+      date: manualDate,
+    });
+
+    void (async () => {
+      try {
+        const res = await fetch(`/api/availability?${query.toString()}`, {
+          cache: "no-store",
+          signal: controller.signal,
+        });
+
+        if (controller.signal.aborted) return;
+
+        if (res.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          slots?: AvailabilitySlot[];
+          closedReason?: string | null;
+          error?: string;
+        } | null;
+
+        if (controller.signal.aborted) return;
+
+        if (!res.ok || !data?.ok) {
+          throw new Error(
+            data?.error || `No se pudieron cargar los huecos (${res.status})`,
+          );
+        }
+
+        const nextSlots = Array.isArray(data.slots) ? data.slots : [];
+        setManualSlots(nextSlots);
+        setManualClosedReason(data.closedReason ?? null);
+        setManualTime((prev) =>
+          nextSlots.some((slot) => slot.label === prev)
+            ? prev
+            : (nextSlots[0]?.label ?? ""),
+        );
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        setManualSlots([]);
+        setManualTime("");
+        setSlotsError(
+          err instanceof Error
+            ? err.message
+            : "No se pudieron cargar los huecos.",
+        );
+      } finally {
+        if (!controller.signal.aborted) {
+          setSlotsLoading(false);
+        }
+      }
+    })();
+
+    return () => {
+      controller.abort();
+    };
+  }, [
+    isManualOpen,
+    authState,
+    businessId,
+    manualServiceId,
+    manualDate,
+    slotsReloadTick,
+    handleUnauthorized,
+  ]);
+
+  useEffect(() => {
+    if (!isManualOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !manualSubmitting) {
+        setIsManualOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isManualOpen, manualSubmitting]);
+
   function handleBusinessIdChange(value: string) {
     setBusinessId(value);
+    setAppointments([]);
+    setServices([]);
+    setBusinessTimeZone(DEFAULT_TIME_ZONE);
+    clearManualState();
     window.localStorage.setItem("cita_business_id", value.trim());
+  }
+
+  function handleOpenManualModal() {
+    if (!UUID_REGEX.test(businessId.trim())) return;
+    const active = services.filter((service) => service.isActive);
+    setManualServiceId(active[0]?.id ?? "");
+    setManualDate(todayInTimeZone(businessTimeZone));
+    setManualTime("");
+    setManualSlots([]);
+    setManualClosedReason(null);
+    setSlotsError(null);
+    setManualCustomerName("");
+    setManualCustomerPhone("");
+    setManualCustomerEmail("");
+    setManualNotes("");
+    setManualError(null);
+    setIsManualOpen(true);
+  }
+
+  function handleCloseManualModal() {
+    if (manualSubmitting) return;
+    setIsManualOpen(false);
   }
 
   async function handleLogin(e: FormEvent) {
@@ -239,11 +512,149 @@ export default function AdminPage() {
       await fetch("/api/admin/auth", { method: "DELETE" });
     } finally {
       setAppointments([]);
+      setServices([]);
       setChunks([]);
+      setBusinessTimeZone(DEFAULT_TIME_ZONE);
+      clearManualState();
       setPassword("");
       setAuthError(null);
       setAuthState("unauthenticated");
       setAuthLoading(false);
+    }
+  }
+
+  async function handleCreateManualAppointment(e: FormEvent) {
+    e.preventDefault();
+    if (manualSubmitting || slotsLoading) return;
+
+    const trimmedBusinessId = businessId.trim();
+    if (!UUID_REGEX.test(trimmedBusinessId)) {
+      setManualError("El Business ID no es un UUID válido.");
+      return;
+    }
+
+    const currentActiveServices = services.filter((s) => s.isActive);
+    if (
+      !UUID_REGEX.test(manualServiceId) ||
+      !currentActiveServices.some((s) => s.id === manualServiceId)
+    ) {
+      setManualError("Selecciona un servicio activo.");
+      return;
+    }
+
+    if (!isValidIsoDate(manualDate)) {
+      setManualError("Selecciona una fecha válida.");
+      return;
+    }
+
+    if (
+      !TIME_REGEX.test(manualTime) ||
+      !manualSlots.some((slot) => slot.label === manualTime)
+    ) {
+      setManualError("Selecciona un hueco libre disponible.");
+      return;
+    }
+
+    const trimmedName = manualCustomerName.trim();
+    if (trimmedName.length < 2 || trimmedName.length > 120) {
+      setManualError(
+        "El nombre del cliente debe tener entre 2 y 120 caracteres.",
+      );
+      return;
+    }
+
+    const trimmedPhone = manualCustomerPhone.trim();
+    if (
+      !trimmedPhone ||
+      trimmedPhone.length > 30 ||
+      !normalizeAndValidateManualPhone(trimmedPhone)
+    ) {
+      setManualError(
+        "El teléfono es obligatorio y debe tener entre 9 y 15 dígitos (con prefijo + opcional, sin secuencias ficticias).",
+      );
+      return;
+    }
+
+    const trimmedEmail = manualCustomerEmail.trim();
+    if (
+      trimmedEmail &&
+      (trimmedEmail.length > 254 || !CUSTOMER_EMAIL_REGEX.test(trimmedEmail))
+    ) {
+      setManualError("El email indicado no tiene un formato válido.");
+      return;
+    }
+
+    const trimmedNotes = manualNotes.trim();
+    if (trimmedNotes.length > 500) {
+      setManualError("Las notas no pueden superar los 500 caracteres.");
+      return;
+    }
+
+    const payload: {
+      businessId: string;
+      serviceId: string;
+      date: string;
+      time: string;
+      customerName: string;
+      customerPhone: string;
+      customerEmail?: string;
+      notes?: string;
+    } = {
+      businessId: trimmedBusinessId,
+      serviceId: manualServiceId,
+      date: manualDate,
+      time: manualTime,
+      customerName: trimmedName,
+      customerPhone: trimmedPhone,
+    };
+
+    if (trimmedEmail) {
+      payload.customerEmail = trimmedEmail;
+    }
+    if (trimmedNotes) {
+      payload.notes = trimmedNotes;
+    }
+
+    setManualSubmitting(true);
+    setManualError(null);
+    try {
+      const res = await fetch("/api/appointments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+
+      if (res.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        error?: string;
+      } | null;
+
+      if (res.status === 409) {
+        setManualError(
+          data?.error ||
+            "Ese hueco ya no está disponible. Se han actualizado los huecos.",
+        );
+        setSlotsReloadTick((prev) => prev + 1);
+        return;
+      }
+
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || "No se pudo crear la cita manual.");
+      }
+
+      clearManualState();
+      await loadAppointments(trimmedBusinessId);
+    } catch (err) {
+      setManualError(
+        err instanceof Error ? err.message : "No se pudo crear la cita manual.",
+      );
+    } finally {
+      setManualSubmitting(false);
     }
   }
 
@@ -600,6 +1011,8 @@ export default function AdminPage() {
     );
   }
 
+  const isBusinessIdValid = UUID_REGEX.test(businessId.trim());
+  const activeServices = services.filter((service) => service.isActive);
   const confirmedCount = appointments.filter(
     (a) => a.status === "confirmed",
   ).length;
@@ -623,8 +1036,18 @@ export default function AdminPage() {
           gap: 20px;
           align-items: start;
         }
+        .manual-row {
+          display: grid;
+          grid-template-columns: 1fr 1fr;
+          gap: 12px;
+        }
         @media (max-width: 900px) {
           .admin-grid {
+            grid-template-columns: 1fr;
+          }
+        }
+        @media (max-width: 520px) {
+          .manual-row {
             grid-template-columns: 1fr;
           }
         }
@@ -759,6 +1182,7 @@ export default function AdminPage() {
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "space-between",
+                flexWrap: "wrap",
                 gap: "8px",
               }}
             >
@@ -770,7 +1194,32 @@ export default function AdminPage() {
                   Citas confirmadas y canceladas
                 </p>
               </div>
-              <div style={{ display: "flex", gap: "6px" }}>
+              <div
+                style={{
+                  display: "flex",
+                  gap: "6px",
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={handleOpenManualModal}
+                  disabled={!isBusinessIdValid}
+                  style={{
+                    fontSize: "12px",
+                    fontWeight: 600,
+                    padding: "6px 10px",
+                    borderRadius: "8px",
+                    border: "none",
+                    backgroundColor: isBusinessIdValid ? "#0f172a" : "#94a3b8",
+                    color: "#ffffff",
+                    cursor: isBusinessIdValid ? "pointer" : "not-allowed",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  Nueva cita manual
+                </button>
                 <button
                   type="button"
                   onClick={() => setShowCancelled((prev) => !prev)}
@@ -836,6 +1285,7 @@ export default function AdminPage() {
 
               {visibleAppointments.map((appt) => {
                 const isConfirmed = appt.status === "confirmed";
+                const trimmedNotes = appt.notes?.trim() ?? "";
                 return (
                   <div
                     key={appt.id}
@@ -847,15 +1297,16 @@ export default function AdminPage() {
                       opacity: isConfirmed ? 1 : 0.72,
                       display: "flex",
                       justifyContent: "space-between",
-                      alignItems: "center",
+                      alignItems: "flex-start",
                       gap: "10px",
                     }}
                   >
-                    <div>
+                    <div style={{ flex: 1, minWidth: 0 }}>
                       <div
                         style={{
                           display: "flex",
                           alignItems: "center",
+                          flexWrap: "wrap",
                           gap: "8px",
                           marginBottom: "4px",
                         }}
@@ -878,7 +1329,13 @@ export default function AdminPage() {
                           {isConfirmed ? "Confirmada" : "Cancelada"}
                         </span>
                       </div>
-                      <div style={{ fontSize: "13px", color: "#1e293b" }}>
+                      <div
+                        style={{
+                          fontSize: "13px",
+                          color: "#1e293b",
+                          overflowWrap: "anywhere",
+                        }}
+                      >
                         {appt.customerName} — {appt.serviceName}
                       </div>
                       {appt.customerPhone && (
@@ -902,6 +1359,7 @@ export default function AdminPage() {
                             flexWrap: "wrap",
                             gap: "6px",
                             alignItems: "center",
+                            overflowWrap: "anywhere",
                           }}
                         >
                           <span>Email: {appt.customerEmail}</span>
@@ -921,6 +1379,25 @@ export default function AdminPage() {
                           )}
                         </div>
                       )}
+                      {trimmedNotes && (
+                        <div
+                          style={{
+                            fontSize: "12px",
+                            color: "#475569",
+                            marginTop: "6px",
+                            padding: "6px 8px",
+                            borderRadius: "6px",
+                            backgroundColor: isConfirmed
+                              ? "#f8fafc"
+                              : "#f1f5f9",
+                            border: "1px solid #e2e8f0",
+                            whiteSpace: "pre-wrap",
+                            overflowWrap: "anywhere",
+                          }}
+                        >
+                          Notas: {trimmedNotes}
+                        </div>
+                      )}
                     </div>
 
                     <div
@@ -929,6 +1406,7 @@ export default function AdminPage() {
                         gap: "6px",
                         flexWrap: "wrap",
                         justifyContent: "flex-end",
+                        flexShrink: 0,
                       }}
                     >
                       {isConfirmed && (
@@ -1158,6 +1636,534 @@ export default function AdminPage() {
           </section>
         </div>
       </div>
+
+      {isManualOpen && (
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              handleCloseManualModal();
+            }
+          }}
+          style={{
+            position: "fixed",
+            inset: 0,
+            backgroundColor: "rgba(15, 23, 42, 0.45)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "16px",
+            zIndex: 50,
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="manual-appointment-title"
+            style={{
+              width: "100%",
+              maxWidth: "520px",
+              maxHeight: "90vh",
+              overflowY: "auto",
+              backgroundColor: "#ffffff",
+              borderRadius: "14px",
+              border: "1px solid #e2e8f0",
+              padding: "20px",
+              boxShadow: "0 20px 40px rgba(15, 23, 42, 0.18)",
+              boxSizing: "border-box",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "flex-start",
+                justifyContent: "space-between",
+                gap: "12px",
+                marginBottom: "16px",
+              }}
+            >
+              <div>
+                <h2
+                  id="manual-appointment-title"
+                  style={{ margin: 0, fontSize: "17px", fontWeight: 700 }}
+                >
+                  Nueva cita manual
+                </h2>
+                <p
+                  style={{
+                    margin: "2px 0 0",
+                    fontSize: "12px",
+                    color: "#64748b",
+                  }}
+                >
+                  Zona horaria: {businessTimeZone}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleCloseManualModal}
+                disabled={manualSubmitting}
+                aria-label="Cerrar"
+                style={{
+                  fontSize: "18px",
+                  lineHeight: 1,
+                  padding: "4px 8px",
+                  borderRadius: "8px",
+                  border: "1px solid #e2e8f0",
+                  backgroundColor: "#ffffff",
+                  color: "#475569",
+                  cursor: manualSubmitting ? "not-allowed" : "pointer",
+                }}
+              >
+                ×
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleCreateManualAppointment}
+              noValidate
+              style={{ display: "flex", flexDirection: "column", gap: "12px" }}
+            >
+              {activeServices.length === 0 && (
+                <div
+                  style={{
+                    padding: "10px 12px",
+                    borderRadius: "8px",
+                    backgroundColor: "#fffbeb",
+                    border: "1px solid #fde68a",
+                    color: "#92400e",
+                    fontSize: "12px",
+                  }}
+                >
+                  No hay servicios activos disponibles para este negocio.
+                </div>
+              )}
+
+              <div>
+                <label
+                  htmlFor="manualService"
+                  style={{
+                    display: "block",
+                    fontSize: "12px",
+                    fontWeight: 600,
+                    color: "#334155",
+                    marginBottom: "4px",
+                  }}
+                >
+                  Servicio
+                </label>
+                <select
+                  id="manualService"
+                  value={manualServiceId}
+                  onChange={(e) => {
+                    setManualServiceId(e.target.value);
+                    setManualSlots([]);
+                    setManualTime("");
+                    setManualClosedReason(null);
+                    setSlotsError(null);
+                    setManualError(null);
+                  }}
+                  disabled={manualSubmitting || activeServices.length === 0}
+                  style={{
+                    width: "100%",
+                    boxSizing: "border-box",
+                    fontSize: "13px",
+                    padding: "8px 10px",
+                    borderRadius: "8px",
+                    border: "1px solid #cbd5e1",
+                    backgroundColor: "#ffffff",
+                  }}
+                >
+                  {activeServices.length === 0 ? (
+                    <option value="">Sin servicios activos</option>
+                  ) : (
+                    activeServices.map((service) => (
+                      <option key={service.id} value={service.id}>
+                        {service.name} ({service.durationMinutes} min ·{" "}
+                        {formatPriceEur(service.priceEur)})
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
+
+              <div className="manual-row">
+                <div>
+                  <label
+                    htmlFor="manualDate"
+                    style={{
+                      display: "block",
+                      fontSize: "12px",
+                      fontWeight: 600,
+                      color: "#334155",
+                      marginBottom: "4px",
+                    }}
+                  >
+                    Fecha
+                  </label>
+                  <input
+                    id="manualDate"
+                    type="date"
+                    value={manualDate}
+                    onChange={(e) => {
+                      setManualDate(e.target.value);
+                      setManualSlots([]);
+                      setManualTime("");
+                      setManualClosedReason(null);
+                      setSlotsError(null);
+                      setManualError(null);
+                    }}
+                    disabled={manualSubmitting || activeServices.length === 0}
+                    style={{
+                      width: "100%",
+                      boxSizing: "border-box",
+                      fontSize: "13px",
+                      padding: "8px 10px",
+                      borderRadius: "8px",
+                      border: "1px solid #cbd5e1",
+                    }}
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="manualTime"
+                    style={{
+                      display: "block",
+                      fontSize: "12px",
+                      fontWeight: 600,
+                      color: "#334155",
+                      marginBottom: "4px",
+                    }}
+                  >
+                    Hora libre
+                  </label>
+                  <select
+                    id="manualTime"
+                    value={manualTime}
+                    onChange={(e) => {
+                      setManualTime(e.target.value);
+                      setManualError(null);
+                    }}
+                    disabled={
+                      manualSubmitting ||
+                      slotsLoading ||
+                      activeServices.length === 0 ||
+                      manualSlots.length === 0
+                    }
+                    style={{
+                      width: "100%",
+                      boxSizing: "border-box",
+                      fontSize: "13px",
+                      padding: "8px 10px",
+                      borderRadius: "8px",
+                      border: "1px solid #cbd5e1",
+                      backgroundColor: "#ffffff",
+                    }}
+                  >
+                    {slotsLoading ? (
+                      <option value="">Cargando huecos...</option>
+                    ) : manualSlots.length === 0 ? (
+                      <option value="">Sin huecos disponibles</option>
+                    ) : (
+                      manualSlots.map((slot) => (
+                        <option key={slot.label} value={slot.label}>
+                          {slot.label}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </div>
+              </div>
+
+              {slotsError && (
+                <div
+                  style={{
+                    padding: "8px 10px",
+                    borderRadius: "8px",
+                    backgroundColor: "#fef2f2",
+                    border: "1px solid #fecaca",
+                    color: "#b91c1c",
+                    fontSize: "12px",
+                  }}
+                >
+                  {slotsError}
+                </div>
+              )}
+
+              {!slotsLoading && !slotsError && manualClosedReason && (
+                <div
+                  style={{
+                    padding: "8px 10px",
+                    borderRadius: "8px",
+                    backgroundColor: "#fffbeb",
+                    border: "1px solid #fde68a",
+                    color: "#92400e",
+                    fontSize: "12px",
+                  }}
+                >
+                  {manualClosedReason}
+                </div>
+              )}
+
+              {!slotsLoading &&
+                !slotsError &&
+                !manualClosedReason &&
+                activeServices.length > 0 &&
+                isValidIsoDate(manualDate) &&
+                manualSlots.length === 0 && (
+                  <p style={{ margin: 0, fontSize: "12px", color: "#64748b" }}>
+                    No hay huecos libres para esta fecha.
+                  </p>
+                )}
+
+              <div>
+                <label
+                  htmlFor="manualCustomerName"
+                  style={{
+                    display: "block",
+                    fontSize: "12px",
+                    fontWeight: 600,
+                    color: "#334155",
+                    marginBottom: "4px",
+                  }}
+                >
+                  Nombre del cliente
+                </label>
+                <input
+                  id="manualCustomerName"
+                  type="text"
+                  maxLength={120}
+                  value={manualCustomerName}
+                  onChange={(e) => {
+                    setManualCustomerName(e.target.value);
+                    setManualError(null);
+                  }}
+                  placeholder="Ej: Laura García"
+                  disabled={manualSubmitting}
+                  style={{
+                    width: "100%",
+                    boxSizing: "border-box",
+                    fontSize: "13px",
+                    padding: "8px 10px",
+                    borderRadius: "8px",
+                    border: "1px solid #cbd5e1",
+                  }}
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="manualCustomerPhone"
+                  style={{
+                    display: "block",
+                    fontSize: "12px",
+                    fontWeight: 600,
+                    color: "#334155",
+                    marginBottom: "4px",
+                  }}
+                >
+                  Teléfono (obligatorio)
+                </label>
+                <input
+                  id="manualCustomerPhone"
+                  type="tel"
+                  maxLength={30}
+                  value={manualCustomerPhone}
+                  onChange={(e) => {
+                    setManualCustomerPhone(e.target.value);
+                    setManualError(null);
+                  }}
+                  placeholder="Ej: 612345678 o +34612345678"
+                  disabled={manualSubmitting}
+                  style={{
+                    width: "100%",
+                    boxSizing: "border-box",
+                    fontSize: "13px",
+                    padding: "8px 10px",
+                    borderRadius: "8px",
+                    border: "1px solid #cbd5e1",
+                  }}
+                />
+                <p
+                  style={{
+                    margin: "4px 0 0",
+                    fontSize: "11px",
+                    color: "#64748b",
+                  }}
+                >
+                  Entre 9 y 15 dígitos (prefijo + opcional).
+                </p>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="manualCustomerEmail"
+                  style={{
+                    display: "block",
+                    fontSize: "12px",
+                    fontWeight: 600,
+                    color: "#334155",
+                    marginBottom: "4px",
+                  }}
+                >
+                  Email (opcional)
+                </label>
+                <input
+                  id="manualCustomerEmail"
+                  type="email"
+                  maxLength={254}
+                  value={manualCustomerEmail}
+                  onChange={(e) => {
+                    setManualCustomerEmail(e.target.value);
+                    setManualError(null);
+                  }}
+                  placeholder="cliente@ejemplo.com"
+                  disabled={manualSubmitting}
+                  style={{
+                    width: "100%",
+                    boxSizing: "border-box",
+                    fontSize: "13px",
+                    padding: "8px 10px",
+                    borderRadius: "8px",
+                    border: "1px solid #cbd5e1",
+                  }}
+                />
+                <p
+                  style={{
+                    margin: "4px 0 0",
+                    fontSize: "11px",
+                    color: "#64748b",
+                  }}
+                >
+                  Opcional. Si Resend está configurado, se enviarán confirmación
+                  y recordatorio.
+                </p>
+              </div>
+
+              <div>
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    marginBottom: "4px",
+                  }}
+                >
+                  <label
+                    htmlFor="manualNotes"
+                    style={{
+                      fontSize: "12px",
+                      fontWeight: 600,
+                      color: "#334155",
+                    }}
+                  >
+                    Notas (opcional)
+                  </label>
+                  <span style={{ fontSize: "11px", color: "#64748b" }}>
+                    {manualNotes.length}/500
+                  </span>
+                </div>
+                <textarea
+                  id="manualNotes"
+                  rows={3}
+                  maxLength={500}
+                  value={manualNotes}
+                  onChange={(e) => {
+                    setManualNotes(e.target.value);
+                    setManualError(null);
+                  }}
+                  placeholder="Ej: Paciente con sensibilidad dental."
+                  disabled={manualSubmitting}
+                  style={{
+                    width: "100%",
+                    boxSizing: "border-box",
+                    fontSize: "13px",
+                    padding: "8px 10px",
+                    borderRadius: "8px",
+                    border: "1px solid #cbd5e1",
+                    resize: "vertical",
+                    fontFamily: "inherit",
+                  }}
+                />
+              </div>
+
+              {manualError && (
+                <div
+                  style={{
+                    padding: "10px 12px",
+                    borderRadius: "8px",
+                    backgroundColor: "#fef2f2",
+                    border: "1px solid #fecaca",
+                    color: "#b91c1c",
+                    fontSize: "12px",
+                  }}
+                >
+                  {manualError}
+                </div>
+              )}
+
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "flex-end",
+                  gap: "8px",
+                  marginTop: "4px",
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={handleCloseManualModal}
+                  disabled={manualSubmitting}
+                  style={{
+                    fontSize: "13px",
+                    padding: "8px 14px",
+                    borderRadius: "8px",
+                    border: "1px solid #cbd5e1",
+                    backgroundColor: "#ffffff",
+                    color: "#334155",
+                    cursor: manualSubmitting ? "not-allowed" : "pointer",
+                  }}
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={
+                    manualSubmitting ||
+                    slotsLoading ||
+                    activeServices.length === 0 ||
+                    !manualTime
+                  }
+                  style={{
+                    fontSize: "13px",
+                    fontWeight: 600,
+                    padding: "8px 14px",
+                    borderRadius: "8px",
+                    border: "none",
+                    backgroundColor:
+                      manualSubmitting ||
+                      slotsLoading ||
+                      activeServices.length === 0 ||
+                      !manualTime
+                        ? "#94a3b8"
+                        : "#0f172a",
+                    color: "#ffffff",
+                    cursor:
+                      manualSubmitting ||
+                      slotsLoading ||
+                      activeServices.length === 0 ||
+                      !manualTime
+                        ? "not-allowed"
+                        : "pointer",
+                  }}
+                >
+                  {manualSubmitting ? "Guardando..." : "Guardar cita"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </main>
   );
 }
