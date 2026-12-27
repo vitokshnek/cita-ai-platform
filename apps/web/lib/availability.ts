@@ -18,6 +18,8 @@ export type DayAvailabilityResult =
   | {
       ok: true;
       timeZone: string;
+      weekday: string;
+      isPastDate: boolean;
       durationMinutes: number;
       serviceName: string;
       slots: AvailableSlot[];
@@ -28,6 +30,12 @@ export type DayAvailabilityResult =
       code: "not_found" | "db_error";
       message: string;
     };
+
+export type NextAvailableDayResult = { date: string; weekday: string; slots: AvailableSlot[]; };
+
+export function weekdayLabelInTimeZone(date: string, timeZone: string): string {
+  try { return new Intl.DateTimeFormat("es-ES", { timeZone, weekday: "long" }).format(zonedDateTime(date, "12:00", timeZone)); } catch { return ""; }
+}
 
 export function calendarDateInTimeZone(instant: Date, timeZone: string) {
   return new Intl.DateTimeFormat("en-CA", {
@@ -87,6 +95,9 @@ export function listAvailableSlots(input: {
   busy: BusyInterval[];
   now?: Date;
 }) {
+  const now = input.now ?? new Date();
+  const todayDate = calendarDateInTimeZone(now, input.timeZone);
+  if (input.date < todayDate) return { slots: [] as AvailableSlot[], closedReason: "Esa fecha ya ha pasado.", isPastDate: true };
   const parsed = workingHoursSchema.safeParse(input.workingHours);
   if (!parsed.success) {
     return { slots: [] as AvailableSlot[], closedReason: "El horario del negocio no es válido." };
@@ -115,8 +126,9 @@ export function listAvailableSlots(input: {
     const end = new Date(interval.endsAt).getTime();
     return Number.isNaN(start) || Number.isNaN(end) ? [] : [{ start, end }];
   });
-  const nowMs = (input.now ?? new Date()).getTime();
+  const nowMs = now.getTime();
   const slots: AvailableSlot[] = [];
+  let hasFuture = false;
 
   for (
     let minute = openMinutes;
@@ -126,6 +138,7 @@ export function listAvailableSlots(input: {
     const start = zonedDateTime(input.date, fromMinutes(minute), input.timeZone);
     const end = new Date(start.getTime() + input.durationMinutes * 60_000);
     if (start.getTime() <= nowMs) continue;
+    hasFuture = true;
 
     const blocked = busy.some((interval) =>
       start.getTime() < interval.end && interval.start < end.getTime(),
@@ -139,7 +152,8 @@ export function listAvailableSlots(input: {
     });
   }
 
-  return { slots, closedReason: undefined };
+  const closedReason = slots.length === 0 && !hasFuture && input.date === todayDate ? "El horario de hoy ya ha finalizado." : undefined;
+  return { slots, closedReason, isPastDate: false };
 }
 
 export async function loadDayAvailability(
@@ -199,6 +213,12 @@ export async function loadDayAvailability(
   }
 
   const timeZone = business.timezone || "Europe/Madrid";
+  const now = input.now ?? new Date();
+  const todayDate = calendarDateInTimeZone(now, timeZone);
+  const weekday = weekdayLabelInTimeZone(input.date, timeZone);
+  if (input.date < todayDate) {
+    return { ok: true, timeZone, weekday, isPastDate: true, durationMinutes: service.duration_minutes, serviceName: service.name, slots: [], closedReason: "Esa fecha ya ha pasado." };
+  }
   const day = dayBounds(input.date, timeZone);
 
   const [
@@ -241,7 +261,6 @@ export async function loadDayAvailability(
     endsAt: item.ends_at,
   }));
 
-  const now = input.now ?? new Date();
   const availability = listAvailableSlots({
     date: input.date,
     timeZone,
@@ -281,11 +300,50 @@ export async function loadDayAvailability(
   return {
     ok: true,
     timeZone,
+    weekday,
+    isPastDate: false,
     durationMinutes: service.duration_minutes,
     serviceName: service.name,
     slots: availability.slots,
     closedReason,
   };
+}
+
+export async function findNextAvailableDay(
+  supabase: SupabaseClient<Database>,
+  input: { businessId: string; serviceId: string; fromDate: string; maxDaysAhead?: number; excludeAppointmentId?: string; requireActiveService?: boolean; now?: Date },
+): Promise<NextAvailableDayResult | null> {
+  const [{ data: business, error: businessError }, { data: service, error: serviceError }] = await Promise.all([
+    supabase.from("businesses").select("timezone, working_hours").eq("id", input.businessId).maybeSingle(),
+    supabase.from("services").select("name, duration_minutes, is_active").eq("id", input.serviceId).eq("business_id", input.businessId).maybeSingle(),
+  ]);
+  if (businessError || serviceError || !business || !service) return null;
+  if (input.requireActiveService && !service.is_active) return null;
+  const timeZone = business.timezone || "Europe/Madrid";
+  const now = input.now ?? new Date();
+  const todayDate = calendarDateInTimeZone(now, timeZone);
+  const startDate = input.fromDate < todayDate ? todayDate : input.fromDate;
+  const maxDaysAhead = Math.max(1, Math.min(input.maxDaysAhead ?? 21, 60));
+  const endDateExclusive = addDaysIso(startDate, maxDaysAhead);
+  const rangeStart = zonedDateTime(startDate, "00:00", timeZone).toISOString();
+  const rangeEnd = zonedDateTime(endDateExclusive, "00:00", timeZone).toISOString();
+  const [{ data: appointments, error: appointmentsError }, { data: blocks, error: blocksError }] = await Promise.all([
+    supabase.from("appointments").select("id, starts_at, ends_at").eq("business_id", input.businessId).eq("status", "confirmed").lt("starts_at", rangeEnd).gt("ends_at", rangeStart),
+    supabase.from("schedule_blocks").select("starts_at, ends_at").eq("business_id", input.businessId).lt("starts_at", rangeEnd).gt("ends_at", rangeStart),
+  ]);
+  if (appointmentsError || blocksError) return null;
+  const busy: BusyInterval[] = [
+    ...(appointments ?? []).filter((item) => item.id !== input.excludeAppointmentId).map((item) => ({ startsAt: item.starts_at, endsAt: item.ends_at })),
+    ...(blocks ?? []).map((item) => ({ startsAt: item.starts_at, endsAt: item.ends_at })),
+  ];
+  for (let offset = 0; offset < maxDaysAhead; offset += 1) {
+    const candidateDate = addDaysIso(startDate, offset);
+    const availability = listAvailableSlots({ date: candidateDate, timeZone, workingHours: business.working_hours, durationMinutes: service.duration_minutes, busy, now });
+    if (availability.slots.length > 0) {
+      return { date: candidateDate, weekday: weekdayLabelInTimeZone(candidateDate, timeZone), slots: availability.slots };
+    }
+  }
+  return null;
 }
 
 function timeZoneOffsetMs(instant: Date, timeZone: string) {

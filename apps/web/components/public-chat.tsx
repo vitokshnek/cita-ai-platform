@@ -361,7 +361,7 @@ export default function PublicChat({
                       border: isUser ? "none" : "1px solid #e2e8f0",
                     }}
                   >
-                    {content || (isLoading ? "Consultando agenda..." : "")}
+                    {content ? (isUser ? content : content.split(/(\*\*[^*\n]+\*\*)/g).map((part, idx) => (part.startsWith("**") && part.endsWith("**") && part.length > 4 ? <strong key={idx}>{part.slice(2, -2)}</strong> : part))) : (isLoading ? "Consultando agenda..." : "")}
                   </div>
                 </div>
               );

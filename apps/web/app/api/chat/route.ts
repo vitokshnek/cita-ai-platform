@@ -10,10 +10,13 @@ import { openai } from "@ai-sdk/openai";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import {
+  addDaysIso,
   calendarDateInTimeZone,
   dayBounds,
+  findNextAvailableDay,
   loadDayAvailability,
   timeInTimeZone,
+  weekdayLabelInTimeZone,
   type AvailableSlot,
 } from "@/lib/availability";
 import { embedText } from "@/lib/embeddings";
@@ -203,6 +206,9 @@ const SPANISH_STOP_WORDS = new Set([
 const instructions = (ctx: PromptContext) => `Eres el asistente de reservas del negocio. Hablas siempre en español de España. Tu tono es profesional, empático y conciso: frases cortas, sin relleno y sin tecnicismos.
 
 Fecha actual: ${ctx.todayWeekday ? `${ctx.todayWeekday}, ` : ""}${ctx.todayDate} (zona horaria: ${ctx.timeZone}). Usa esta fecha como referencia para interpretar expresiones como "hoy", "mañana", "esta semana" o días sin año.
+- REGLA DE AÑO OBLIGATORIA: Si el cliente menciona un día y mes sin año (por ejemplo "3 de enero" o "12 de enero") y esa fecha ya pasó en el año actual respecto a ${ctx.todayDate}, usa SIEMPRE el año siguiente (nunca una fecha pasada).
+- DÍAS DE LA SEMANA: Nunca calcules días de la semana mentalmente. Usa únicamente el campo weekday o nextAvailableWeekday devuelto por check_availability.
+- FORMATO: Escribe siempre texto plano sin Markdown (no uses **, *, ni #).
 
 Identificador interno del negocio: ${ctx.businessId}. Pásalo tal cual en cada herramienta. Nunca muestres ni el businessId ni ningún serviceId al cliente.
 
@@ -224,7 +230,8 @@ Horarios:
 - Si el cliente indica una hora concreta (por ejemplo "a las 10:00" o "a las diez y media"), pásala siempre en requestedTime con formato HH:mm.
 - Si check_availability devuelve requestedTimeAvailable: true, esa hora SÍ está libre de forma confirmada: no enumeres el resto de huecos salvo que el cliente los pida y pasa directamente al resumen para pedir confirmación.
 - Si check_availability devuelve requestedTimeAvailable: false, indica brevemente que esa hora no está libre y ofrece únicamente horas exactas de nearestSlots (o de slots si el cliente pide ver todo el día).
-- Si no se pasó requestedTime, ofrece únicamente horas exactas de slots. Si slots viene vacío, dilo (indicando brevemente closedReason si viene informado, por ejemplo por festivo o bloqueo) y pregunta por otra fecha.
+- Si check_availability devuelve isPastDate: true junto con suggestedFutureDate y el cliente no pidió explícitamente un año pasado, llama inmediatamente a check_availability con suggestedFutureDate antes de responder.
+- Si no se pasó requestedTime, ofrece únicamente horas exactas de slots. Si slots viene vacío, indícalo brevemente (usando closedReason si viene informado); si la herramienta devuelve nextAvailableDate y nextAvailableWeekday, propón exactamente esa fecha y día de la semana sin inventar otro día ni inventar horas.
 - No redondees, no rellenes huecos intermedios y nunca inventes horas fuera del horario del negocio.
 
 Reservas:
@@ -495,12 +502,21 @@ export async function POST(request: Request) {
               ? availableLabels.includes(normalizedRequestedTime)
               : null;
 
+            const suggestedFutureDate = availability.isPastDate ? suggestNextFutureDate(date, promptContext.todayDate) : null;
+            const nextDay = availableLabels.length === 0 && !availability.isPastDate ? await findNextAvailableDay(supabase, { businessId, serviceId, fromDate: addDaysIso(date, 1), requireActiveService: true }) : null;
+
             return {
               ok: true as const,
               date,
+              weekday: availability.weekday,
+              isPastDate: availability.isPastDate,
+              suggestedFutureDate,
+              suggestedFutureWeekday: suggestedFutureDate ? weekdayLabelInTimeZone(suggestedFutureDate, availability.timeZone) : null,
               timeZone: availability.timeZone,
               durationMinutes: availability.durationMinutes,
               closedReason: availability.closedReason ?? null,
+              nextAvailableDate: nextDay?.date ?? null,
+              nextAvailableWeekday: nextDay?.weekday ?? null,
               requestedTime: normalizedRequestedTime,
               requestedTimeAvailable,
               nearestSlots:
@@ -587,10 +603,26 @@ export async function POST(request: Request) {
               return { ok: false as const, message: availability.message };
             }
 
+            if (availability.isPastDate) {
+              const suggestedFutureDate = suggestNextFutureDate(date, promptContext.todayDate);
+              return {
+                ok: false as const,
+                code: "past_date" as const,
+                isPastDate: true,
+                date,
+                weekday: availability.weekday,
+                suggestedFutureDate,
+                suggestedFutureWeekday: suggestedFutureDate ? weekdayLabelInTimeZone(suggestedFutureDate, availability.timeZone) : null,
+                message: suggestedFutureDate ? `La fecha ${date} ya ha pasado. Consulta check_availability para ${suggestedFutureDate} y pide confirmación con la fecha correcta.` : "Esa fecha ya ha pasado. Pide al cliente una fecha futura.",
+                availableSlots: [] as string[],
+              };
+            }
+
             const availableLabels = availability.slots.map((item) => item.label);
             const slot = findSlotByLabel(availability.slots, normalizedTime);
 
             if (!slot) {
+              const nextDay = availableLabels.length === 0 ? await findNextAvailableDay(supabase, { businessId, serviceId, fromDate: addDaysIso(date, 1), requireActiveService: true }) : null;
               console.error("[/api/chat] create_appointment slot mismatch:", {
                 businessId,
                 serviceId,
@@ -601,6 +633,10 @@ export async function POST(request: Request) {
               });
               return {
                 ok: false as const,
+                date,
+                weekday: availability.weekday,
+                nextAvailableDate: nextDay?.date ?? null,
+                nextAvailableWeekday: nextDay?.weekday ?? null,
                 message:
                   availability.closedReason ??
                   "Esa hora ya no está entre los huecos disponibles. Ofrece únicamente horas de availableSlots.",
@@ -1154,6 +1190,20 @@ async function loadPromptContext(
     servicesText: formatServices(activeServices),
     servicesById,
   };
+}
+
+function suggestNextFutureDate(date: string, todayDate: string): string | null {
+  if (date >= todayDate) return null;
+  const [, month, day] = date.split("-").map(Number);
+  const [todayYear] = todayDate.split("-").map(Number);
+  for (const year of [todayYear, todayYear + 1]) {
+    const dt = new Date(Date.UTC(year, month - 1, day));
+    if (dt.getUTCFullYear() === year && dt.getUTCMonth() === month - 1 && dt.getUTCDate() === day) {
+      const iso = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+      if (iso >= todayDate) return iso;
+    }
+  }
+  return null;
 }
 
 function currentWeekdayInTimeZone(date: Date, timeZone: string): string {
