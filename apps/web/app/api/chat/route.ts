@@ -230,7 +230,9 @@ Horarios:
 - Si el cliente indica una hora concreta (por ejemplo "a las 10:00" o "a las diez y media"), pásala siempre en requestedTime con formato HH:mm.
 - Si check_availability devuelve requestedTimeAvailable: true, esa hora SÍ está libre de forma confirmada: no enumeres el resto de huecos salvo que el cliente los pida y pasa directamente al resumen para pedir confirmación.
 - Si check_availability devuelve requestedTimeAvailable: false, indica brevemente que esa hora no está libre y ofrece únicamente horas exactas de nearestSlots (o de slots si el cliente pide ver todo el día).
-- Si check_availability devuelve isPastDate: true junto con suggestedFutureDate y el cliente no pidió explícitamente un año pasado, llama inmediatamente a check_availability con suggestedFutureDate antes de responder.
+- Si check_availability devuelve isPastDate: true junto con suggestedFutureDate y el cliente NO escribió explícitamente un año pasado, vuelve a llamar inmediatamente a check_availability con suggestedFutureDate y responde únicamente sobre esa fecha futura, sin mencionar el año pasado.
+- Si el cliente SÍ escribió explícitamente un año pasado, indícale que esa fecha ya ha pasado y pregúntale si prefiere esa misma fecha del año siguiente (sin llamarla "la próxima fecha disponible") u otra fecha.
+- Conserva los datos ya indicados por el cliente en la conversación (servicio, hora, nombre o teléfono): si ya eligió una hora y sigue disponible para la fecha confirmada, no vuelvas a pedir la hora; solicita solo los datos que falten.
 - Si no se pasó requestedTime, ofrece únicamente horas exactas de slots. Si slots viene vacío, indícalo brevemente (usando closedReason si viene informado); si la herramienta devuelve nextAvailableDate y nextAvailableWeekday, propón exactamente esa fecha y día de la semana sin inventar otro día ni inventar horas.
 - No redondees, no rellenes huecos intermedios y nunca inventes horas fuera del horario del negocio.
 
