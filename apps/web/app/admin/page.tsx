@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 
 type AppointmentItem = {
   id: string;
+  serviceId: string;
   customerName: string;
   customerPhone: string | null;
   customerEmail?: string | null;
@@ -138,6 +139,21 @@ export default function AdminPage() {
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [anonymizingId, setAnonymizingId] = useState<string | null>(null);
 
+  const [editingAppt, setEditingAppt] = useState<AppointmentItem | null>(null);
+  const [editServiceId, setEditServiceId] = useState("");
+  const [editDate, setEditDate] = useState("");
+  const [editTime, setEditTime] = useState("");
+  const [editStatus, setEditStatus] = useState<"confirmed" | "cancelled">("confirmed");
+  const [editCustomerName, setEditCustomerName] = useState("");
+  const [editCustomerPhone, setEditCustomerPhone] = useState("");
+  const [editCustomerEmail, setEditCustomerEmail] = useState("");
+  const [editNotes, setEditNotes] = useState("");
+  const [editNotifyCustomer, setEditNotifyCustomer] = useState(false);
+  const [editSubmitting, setEditSubmitting] = useState(false);
+  const [editDeleting, setEditDeleting] = useState(false);
+  const [confirmDeleteStep, setConfirmDeleteStep] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+
   const [isManualOpen, setIsManualOpen] = useState(false);
   const [manualServiceId, setManualServiceId] = useState("");
   const [manualDate, setManualDate] = useState("");
@@ -177,6 +193,23 @@ export default function AdminPage() {
     setManualCustomerEmail("");
     setManualNotes("");
     setManualError(null);
+  }, []);
+
+  const clearEditState = useCallback(() => {
+    setEditingAppt(null);
+    setEditServiceId("");
+    setEditDate("");
+    setEditTime("");
+    setEditStatus("confirmed");
+    setEditCustomerName("");
+    setEditCustomerPhone("");
+    setEditCustomerEmail("");
+    setEditNotes("");
+    setEditNotifyCustomer(false);
+    setEditSubmitting(false);
+    setEditDeleting(false);
+    setConfirmDeleteStep(false);
+    setEditError(null);
   }, []);
 
   useEffect(() => {
@@ -220,9 +253,10 @@ export default function AdminPage() {
     setChunks([]);
     setBusinessTimeZone(DEFAULT_TIME_ZONE);
     clearManualState();
+    clearEditState();
     setAuthState("unauthenticated");
     setAuthError("Sesión caducada. Inicia sesión de nuevo.");
-  }, [clearManualState]);
+  }, [clearManualState, clearEditState]);
 
   const loadAppointments = useCallback(
     async (idToLoad: string) => {
@@ -442,12 +476,24 @@ export default function AdminPage() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isManualOpen, manualSubmitting]);
 
+  useEffect(() => {
+    if (!editingAppt) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !editSubmitting && !editDeleting) {
+        clearEditState();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [editingAppt, editSubmitting, editDeleting, clearEditState]);
+
   function handleBusinessIdChange(value: string) {
     setBusinessId(value);
     setAppointments([]);
     setServices([]);
     setBusinessTimeZone(DEFAULT_TIME_ZONE);
     clearManualState();
+    clearEditState();
     window.localStorage.setItem("cita_business_id", value.trim());
   }
 
@@ -471,6 +517,177 @@ export default function AdminPage() {
   function handleCloseManualModal() {
     if (manualSubmitting) return;
     setIsManualOpen(false);
+  }
+
+  function handleOpenEditModal(appt: AppointmentItem) {
+    setEditingAppt(appt);
+    setEditServiceId(appt.serviceId || services[0]?.id || "");
+    setEditDate(appt.date);
+    setEditTime(appt.startTime);
+    setEditStatus(appt.status === "cancelled" ? "cancelled" : "confirmed");
+    setEditCustomerName(appt.customerName);
+    setEditCustomerPhone(appt.customerPhone ?? "");
+    setEditCustomerEmail(appt.customerEmail ?? "");
+    setEditNotes(appt.notes ?? "");
+    setEditNotifyCustomer(false);
+    setConfirmDeleteStep(false);
+    setEditError(null);
+  }
+
+  function handleCloseEditModal() {
+    if (editSubmitting || editDeleting) return;
+    clearEditState();
+  }
+
+  async function handleSaveEditAppointment(e: FormEvent) {
+    e.preventDefault();
+    if (!editingAppt || editSubmitting || editDeleting) return;
+
+    const trimmedBusinessId = businessId.trim();
+    if (!UUID_REGEX.test(trimmedBusinessId)) {
+      setEditError("El Business ID no es un UUID v\u00e1lido.");
+      return;
+    }
+
+    if (!UUID_REGEX.test(editServiceId)) {
+      setEditError("Selecciona un servicio v\u00e1lido.");
+      return;
+    }
+
+    if (!isValidIsoDate(editDate)) {
+      setEditError("Selecciona una fecha v\u00e1lida.");
+      return;
+    }
+
+    if (!TIME_REGEX.test(editTime)) {
+      setEditError("Indica una hora v\u00e1lida en formato HH:mm.");
+      return;
+    }
+
+    const trimmedName = editCustomerName.trim();
+    if (trimmedName.length < 2 || trimmedName.length > 120) {
+      setEditError("El nombre del cliente debe tener entre 2 y 120 caracteres.");
+      return;
+    }
+
+    const trimmedPhone = editCustomerPhone.trim();
+    if (
+      trimmedPhone &&
+      (trimmedPhone.length > 30 || !normalizeAndValidateManualPhone(trimmedPhone))
+    ) {
+      setEditError(
+        "El tel\u00e9fono debe tener entre 9 y 15 d\u00edgitos (prefijo + opcional) o dejarse vac\u00edo.",
+      );
+      return;
+    }
+
+    const trimmedEmail = editCustomerEmail.trim();
+    if (
+      trimmedEmail &&
+      (trimmedEmail.length > 254 || !CUSTOMER_EMAIL_REGEX.test(trimmedEmail))
+    ) {
+      setEditError("El email indicado no tiene un formato v\u00e1lido.");
+      return;
+    }
+
+    const trimmedNotes = editNotes.trim();
+    if (trimmedNotes.length > 500) {
+      setEditError("Las notas no pueden superar los 500 caracteres.");
+      return;
+    }
+
+    setEditSubmitting(true);
+    setEditError(null);
+    try {
+      const res = await fetch("/api/appointments", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          businessId: trimmedBusinessId,
+          appointmentId: editingAppt.id,
+          action: "update",
+          serviceId: editServiceId,
+          date: editDate,
+          time: editTime,
+          status: editStatus,
+          customerName: trimmedName,
+          customerPhone: trimmedPhone || null,
+          customerEmail: trimmedEmail || null,
+          notes: trimmedNotes || null,
+          notifyCustomer: Boolean(editNotifyCustomer && trimmedEmail),
+        }),
+      });
+
+      if (res.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        error?: string;
+      } | null;
+
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || "No se pudo guardar los cambios de la cita.");
+      }
+
+      clearEditState();
+      await loadAppointments(trimmedBusinessId);
+    } catch (err) {
+      setEditError(
+        err instanceof Error
+          ? err.message
+          : "No se pudo guardar los cambios de la cita.",
+      );
+    } finally {
+      setEditSubmitting(false);
+    }
+  }
+
+  async function handleDeleteAppointment() {
+    if (!editingAppt || editSubmitting || editDeleting) return;
+
+    const trimmedBusinessId = businessId.trim();
+    if (!UUID_REGEX.test(trimmedBusinessId)) {
+      setEditError("El Business ID no es un UUID v\u00e1lido.");
+      return;
+    }
+
+    setEditDeleting(true);
+    setEditError(null);
+    try {
+      const params = new URLSearchParams({
+        businessId: trimmedBusinessId,
+        appointmentId: editingAppt.id,
+      });
+      const res = await fetch(`/api/appointments?${params.toString()}`, {
+        method: "DELETE",
+      });
+
+      if (res.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        error?: string;
+      } | null;
+
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || "No se pudo eliminar la cita.");
+      }
+
+      clearEditState();
+      await loadAppointments(trimmedBusinessId);
+    } catch (err) {
+      setEditError(
+        err instanceof Error ? err.message : "No se pudo eliminar la cita.",
+      );
+    } finally {
+      setEditDeleting(false);
+    }
   }
 
   async function handleLogin(e: FormEvent) {
@@ -516,6 +733,7 @@ export default function AdminPage() {
       setChunks([]);
       setBusinessTimeZone(DEFAULT_TIME_ZONE);
       clearManualState();
+      clearEditState();
       setPassword("");
       setAuthError(null);
       setAuthState("unauthenticated");
@@ -1409,6 +1627,26 @@ export default function AdminPage() {
                         flexShrink: 0,
                       }}
                     >
+                      <button
+                        type="button"
+                        onClick={() => handleOpenEditModal(appt)}
+                        disabled={
+                          cancellingId === appt.id || anonymizingId === appt.id
+                        }
+                        style={{
+                          fontSize: "12px",
+                          padding: "6px 10px",
+                          borderRadius: "8px",
+                          border: "1px solid #bfdbfe",
+                          backgroundColor: "#eff6ff",
+                          color: "#1d4ed8",
+                          fontWeight: 600,
+                          cursor: "pointer",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        Editar
+                      </button>
                       {isConfirmed && (
                         <button
                           type="button"
@@ -2161,6 +2399,558 @@ export default function AdminPage() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {editingAppt && (
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              handleCloseEditModal();
+            }
+          }}
+          style={{
+            position: "fixed",
+            inset: 0,
+            backgroundColor: "rgba(15, 23, 42, 0.45)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "16px",
+            zIndex: 55,
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="edit-appointment-title"
+            style={{
+              width: "100%",
+              maxWidth: "540px",
+              maxHeight: "90vh",
+              overflowY: "auto",
+              backgroundColor: "#ffffff",
+              borderRadius: "14px",
+              border: "1px solid #e2e8f0",
+              padding: "20px",
+              boxShadow: "0 20px 40px rgba(15, 23, 42, 0.18)",
+              boxSizing: "border-box",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "flex-start",
+                justifyContent: "space-between",
+                gap: "12px",
+                marginBottom: "16px",
+              }}
+            >
+              <div>
+                <h2
+                  id="edit-appointment-title"
+                  style={{ margin: 0, fontSize: "17px", fontWeight: 700 }}
+                >
+                  Editar cita
+                </h2>
+                <p
+                  style={{
+                    margin: "2px 0 0",
+                    fontSize: "12px",
+                    color: "#64748b",
+                  }}
+                >
+                  Zona horaria: {businessTimeZone} &middot; Puedes ajustar cualquier campo u hora
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleCloseEditModal}
+                disabled={editSubmitting || editDeleting}
+                aria-label="Cerrar"
+                style={{
+                  fontSize: "18px",
+                  lineHeight: 1,
+                  padding: "4px 8px",
+                  borderRadius: "8px",
+                  border: "1px solid #e2e8f0",
+                  backgroundColor: "#ffffff",
+                  color: "#475569",
+                  cursor: editSubmitting || editDeleting ? "not-allowed" : "pointer",
+                }}
+              >
+                &times;
+              </button>
+            </div>
+
+            <form
+              onSubmit={(e) => void handleSaveEditAppointment(e)}
+              noValidate
+              style={{ display: "flex", flexDirection: "column", gap: "12px" }}
+            >
+              <div>
+                <label
+                  htmlFor="editService"
+                  style={{
+                    display: "block",
+                    fontSize: "12px",
+                    fontWeight: 600,
+                    color: "#334155",
+                    marginBottom: "4px",
+                  }}
+                >
+                  Servicio
+                </label>
+                <select
+                  id="editService"
+                  value={editServiceId}
+                  onChange={(e) => {
+                    setEditServiceId(e.target.value);
+                    setEditError(null);
+                  }}
+                  disabled={editSubmitting || editDeleting || services.length === 0}
+                  style={{
+                    width: "100%",
+                    boxSizing: "border-box",
+                    fontSize: "13px",
+                    padding: "8px 10px",
+                    borderRadius: "8px",
+                    border: "1px solid #cbd5e1",
+                    backgroundColor: "#ffffff",
+                  }}
+                >
+                  {services.map((service) => (
+                    <option key={service.id} value={service.id}>
+                      {service.name} ({service.durationMinutes} min &middot;{" "}
+                      {formatPriceEur(service.priceEur)})
+                      {service.isActive ? "" : " [Inactivo]"}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="manual-row">
+                <div>
+                  <label
+                    htmlFor="editDate"
+                    style={{
+                      display: "block",
+                      fontSize: "12px",
+                      fontWeight: 600,
+                      color: "#334155",
+                      marginBottom: "4px",
+                    }}
+                  >
+                    Fecha
+                  </label>
+                  <input
+                    id="editDate"
+                    type="date"
+                    value={editDate}
+                    onChange={(e) => {
+                      setEditDate(e.target.value);
+                      setEditError(null);
+                    }}
+                    disabled={editSubmitting || editDeleting}
+                    style={{
+                      width: "100%",
+                      boxSizing: "border-box",
+                      fontSize: "13px",
+                      padding: "8px 10px",
+                      borderRadius: "8px",
+                      border: "1px solid #cbd5e1",
+                    }}
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="editTime"
+                    style={{
+                      display: "block",
+                      fontSize: "12px",
+                      fontWeight: 600,
+                      color: "#334155",
+                      marginBottom: "4px",
+                    }}
+                  >
+                    Hora (cualquier hora libre)
+                  </label>
+                  <input
+                    id="editTime"
+                    type="time"
+                    value={editTime}
+                    onChange={(e) => {
+                      setEditTime(e.target.value);
+                      setEditError(null);
+                    }}
+                    disabled={editSubmitting || editDeleting}
+                    style={{
+                      width: "100%",
+                      boxSizing: "border-box",
+                      fontSize: "13px",
+                      padding: "8px 10px",
+                      borderRadius: "8px",
+                      border: "1px solid #cbd5e1",
+                    }}
+                  />
+                </div>
+              </div>
+
+              <p style={{ margin: "-6px 0 0", fontSize: "11px", color: "#64748b" }}>
+                Puedes asignar horas fuera del horario habitual; el servidor sigue bloqueando solapamientos con otras citas confirmadas.
+              </p>
+
+              <div>
+                <label
+                  htmlFor="editStatus"
+                  style={{
+                    display: "block",
+                    fontSize: "12px",
+                    fontWeight: 600,
+                    color: "#334155",
+                    marginBottom: "4px",
+                  }}
+                >
+                  Estado
+                </label>
+                <select
+                  id="editStatus"
+                  value={editStatus}
+                  onChange={(e) => {
+                    setEditStatus(
+                      e.target.value === "cancelled" ? "cancelled" : "confirmed",
+                    );
+                    setEditError(null);
+                  }}
+                  disabled={editSubmitting || editDeleting}
+                  style={{
+                    width: "100%",
+                    boxSizing: "border-box",
+                    fontSize: "13px",
+                    padding: "8px 10px",
+                    borderRadius: "8px",
+                    border: "1px solid #cbd5e1",
+                    backgroundColor: "#ffffff",
+                  }}
+                >
+                  <option value="confirmed">Confirmada</option>
+                  <option value="cancelled">Cancelada</option>
+                </select>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="editCustomerName"
+                  style={{
+                    display: "block",
+                    fontSize: "12px",
+                    fontWeight: 600,
+                    color: "#334155",
+                    marginBottom: "4px",
+                  }}
+                >
+                  Nombre del cliente
+                </label>
+                <input
+                  id="editCustomerName"
+                  type="text"
+                  maxLength={120}
+                  value={editCustomerName}
+                  onChange={(e) => {
+                    setEditCustomerName(e.target.value);
+                    setEditError(null);
+                  }}
+                  disabled={editSubmitting || editDeleting}
+                  style={{
+                    width: "100%",
+                    boxSizing: "border-box",
+                    fontSize: "13px",
+                    padding: "8px 10px",
+                    borderRadius: "8px",
+                    border: "1px solid #cbd5e1",
+                  }}
+                />
+              </div>
+
+              <div className="manual-row">
+                <div>
+                  <label
+                    htmlFor="editCustomerPhone"
+                    style={{
+                      display: "block",
+                      fontSize: "12px",
+                      fontWeight: 600,
+                      color: "#334155",
+                      marginBottom: "4px",
+                    }}
+                  >
+                    Tel&eacute;fono
+                  </label>
+                  <input
+                    id="editCustomerPhone"
+                    type="tel"
+                    maxLength={30}
+                    value={editCustomerPhone}
+                    onChange={(e) => {
+                      setEditCustomerPhone(e.target.value);
+                      setEditError(null);
+                    }}
+                    placeholder="Ej: 612345678"
+                    disabled={editSubmitting || editDeleting}
+                    style={{
+                      width: "100%",
+                      boxSizing: "border-box",
+                      fontSize: "13px",
+                      padding: "8px 10px",
+                      borderRadius: "8px",
+                      border: "1px solid #cbd5e1",
+                    }}
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="editCustomerEmail"
+                    style={{
+                      display: "block",
+                      fontSize: "12px",
+                      fontWeight: 600,
+                      color: "#334155",
+                      marginBottom: "4px",
+                    }}
+                  >
+                    Email (opcional)
+                  </label>
+                  <input
+                    id="editCustomerEmail"
+                    type="email"
+                    maxLength={254}
+                    value={editCustomerEmail}
+                    onChange={(e) => {
+                      setEditCustomerEmail(e.target.value);
+                      setEditError(null);
+                    }}
+                    placeholder="cliente@ejemplo.com"
+                    disabled={editSubmitting || editDeleting}
+                    style={{
+                      width: "100%",
+                      boxSizing: "border-box",
+                      fontSize: "13px",
+                      padding: "8px 10px",
+                      borderRadius: "8px",
+                      border: "1px solid #cbd5e1",
+                    }}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    marginBottom: "4px",
+                  }}
+                >
+                  <label
+                    htmlFor="editNotes"
+                    style={{
+                      fontSize: "12px",
+                      fontWeight: 600,
+                      color: "#334155",
+                    }}
+                  >
+                    Notas (opcional)
+                  </label>
+                  <span style={{ fontSize: "11px", color: "#64748b" }}>
+                    {editNotes.length}/500
+                  </span>
+                </div>
+                <textarea
+                  id="editNotes"
+                  rows={3}
+                  maxLength={500}
+                  value={editNotes}
+                  onChange={(e) => {
+                    setEditNotes(e.target.value);
+                    setEditError(null);
+                  }}
+                  disabled={editSubmitting || editDeleting}
+                  style={{
+                    width: "100%",
+                    boxSizing: "border-box",
+                    fontSize: "13px",
+                    padding: "8px 10px",
+                    borderRadius: "8px",
+                    border: "1px solid #cbd5e1",
+                    resize: "vertical",
+                    fontFamily: "inherit",
+                  }}
+                />
+              </div>
+
+              <label
+                style={{
+                  display: "flex",
+                  alignItems: "flex-start",
+                  gap: "8px",
+                  fontSize: "12px",
+                  color: editCustomerEmail.trim() ? "#334155" : "#94a3b8",
+                  cursor: editCustomerEmail.trim() ? "pointer" : "not-allowed",
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={editNotifyCustomer && Boolean(editCustomerEmail.trim())}
+                  disabled={
+                    editSubmitting || editDeleting || !editCustomerEmail.trim()
+                  }
+                  onChange={(e) => setEditNotifyCustomer(e.target.checked)}
+                  style={{ marginTop: "2px" }}
+                />
+                <span>
+                  Enviar email de aviso al cliente al guardar (desactivado por defecto para cambios internos o en recepci&oacute;n).
+                </span>
+              </label>
+
+              {editError && (
+                <div
+                  style={{
+                    padding: "10px 12px",
+                    borderRadius: "8px",
+                    backgroundColor: "#fef2f2",
+                    border: "1px solid #fecaca",
+                    color: "#b91c1c",
+                    fontSize: "12px",
+                  }}
+                >
+                  {editError}
+                </div>
+              )}
+
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "flex-end",
+                  gap: "8px",
+                  marginTop: "4px",
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={handleCloseEditModal}
+                  disabled={editSubmitting || editDeleting}
+                  style={{
+                    fontSize: "13px",
+                    padding: "8px 14px",
+                    borderRadius: "8px",
+                    border: "1px solid #cbd5e1",
+                    backgroundColor: "#ffffff",
+                    color: "#334155",
+                    cursor:
+                      editSubmitting || editDeleting ? "not-allowed" : "pointer",
+                  }}
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={editSubmitting || editDeleting}
+                  style={{
+                    fontSize: "13px",
+                    fontWeight: 600,
+                    padding: "8px 14px",
+                    borderRadius: "8px",
+                    border: "none",
+                    backgroundColor:
+                      editSubmitting || editDeleting ? "#94a3b8" : "#0f172a",
+                    color: "#ffffff",
+                    cursor:
+                      editSubmitting || editDeleting ? "not-allowed" : "pointer",
+                  }}
+                >
+                  {editSubmitting ? "Guardando..." : "Guardar cambios"}
+                </button>
+              </div>
+            </form>
+
+            <div
+              style={{
+                marginTop: "18px",
+                paddingTop: "14px",
+                borderTop: "1px solid #fee2e2",
+                display: "flex",
+                flexDirection: "column",
+                gap: "8px",
+              }}
+            >
+              <div style={{ fontSize: "12px", fontWeight: 700, color: "#991b1b" }}>
+                Zona peligrosa
+              </div>
+              <p style={{ margin: 0, fontSize: "11px", color: "#64748b" }}>
+                Eliminar borra el registro permanentemente de la base de datos. Para conservar historial, usa &laquo;Cancelada&raquo; o &laquo;Anonimizar&raquo;.
+              </p>
+
+              {!confirmDeleteStep ? (
+                <button
+                  type="button"
+                  disabled={editSubmitting || editDeleting}
+                  onClick={() => setConfirmDeleteStep(true)}
+                  style={{
+                    alignSelf: "flex-start",
+                    fontSize: "12px",
+                    fontWeight: 600,
+                    padding: "7px 12px",
+                    borderRadius: "8px",
+                    border: "1px solid #fecaca",
+                    backgroundColor: "#fef2f2",
+                    color: "#b91c1c",
+                    cursor:
+                      editSubmitting || editDeleting ? "not-allowed" : "pointer",
+                  }}
+                >
+                  Eliminar cita definitivamente
+                </button>
+              ) : (
+                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    disabled={editSubmitting || editDeleting}
+                    onClick={() => void handleDeleteAppointment()}
+                    style={{
+                      fontSize: "12px",
+                      fontWeight: 700,
+                      padding: "7px 12px",
+                      borderRadius: "8px",
+                      border: "none",
+                      backgroundColor: editDeleting ? "#fca5a5" : "#dc2626",
+                      color: "#ffffff",
+                      cursor: editDeleting ? "wait" : "pointer",
+                    }}
+                  >
+                    {editDeleting ? "Eliminando..." : "Confirmar borrado definitivo"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={editDeleting}
+                    onClick={() => setConfirmDeleteStep(false)}
+                    style={{
+                      fontSize: "12px",
+                      padding: "7px 12px",
+                      borderRadius: "8px",
+                      border: "1px solid #cbd5e1",
+                      backgroundColor: "#ffffff",
+                      color: "#334155",
+                      cursor: editDeleting ? "not-allowed" : "pointer",
+                    }}
+                  >
+                    No borrar
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}

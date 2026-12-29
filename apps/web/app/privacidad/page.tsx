@@ -56,15 +56,15 @@ export default async function PrivacyPage() {
               fontWeight: 600,
             }}
           >
-            ← Volver al chat de reservas
+            &larr; Volver al chat de reservas
           </Link>
         </div>
 
         <h1 style={{ margin: "0 0 8px", fontSize: "22px", color: "#0f172a" }}>
-          Política de privacidad y protección de datos
+          Pol&iacute;tica de privacidad y protecci&oacute;n de datos
         </h1>
         <p style={{ margin: "0 0 18px", fontSize: "13px", color: "#64748b" }}>
-          {businessName} · Información básica conforme al RGPD (UE) 2016/679 y la LOPDGDD
+          {businessName} &middot; Informaci&oacute;n b&aacute;sica conforme al RGPD (UE) 2016/679 y la LOPDGDD
         </p>
 
         <div
@@ -87,11 +87,11 @@ export default async function PrivacyPage() {
             1. Responsable del tratamiento
           </h2>
           <p style={{ margin: 0 }}>
-            <strong>Razón social:</strong> [Nombre o Razón Social del negocio]
+            <strong>Raz&oacute;n social:</strong> [Nombre o Raz&oacute;n Social del negocio]
             <br />
             <strong>NIF/CIF:</strong> [NIF/CIF]
             <br />
-            <strong>Dirección:</strong> [Dirección postal completa]
+            <strong>Direcci&oacute;n:</strong> [Direcci&oacute;n postal completa]
             <br />
             <strong>Correo de contacto RGPD:</strong> [privacidad@ejemplo.es]
           </p>
@@ -99,28 +99,34 @@ export default async function PrivacyPage() {
 
         <section style={{ marginBottom: "18px" }}>
           <h2 style={{ fontSize: "16px", margin: "0 0 6px", color: "#0f172a" }}>
-            2. Qué datos recogemos y para qué
+            2. Qu&eacute; datos recogemos y para qu&eacute;
           </h2>
           <p style={{ margin: 0 }}>
-            Recogemos únicamente el <strong>nombre</strong>, el{" "}
-            <strong>teléfono de contacto</strong>, el servicio elegido y las
-            notas breves que tú indiques para gestionar, confirmar, cambiar o
-            cancelar tu cita, así como contactar contigo si surge cualquier
-            incidencia con la reserva. Para prevenir abuso en el servicio, la
-            dirección IP se transforma mediante una huella criptográfica (hash
-            SHA-256) temporal y no se almacena en claro en los límites de uso.
+            Recogemos &uacute;nicamente el <strong>nombre</strong>, el{" "}
+            <strong>tel&eacute;fono de contacto</strong>, el servicio elegido y las
+            notas breves que t&uacute; indiques para gestionar, confirmar, cambiar o
+            cancelar tu cita, as&iacute; como contactar contigo si surge cualquier
+            incidencia con la reserva. De forma <strong>opcional</strong>, puedes
+            facilitar tu <strong>correo electr&oacute;nico</strong> (tras confirmar
+            la cita o en recepci&oacute;n al acudir a la cl&iacute;nica) exclusivamente
+            para enviarte confirmaciones, recordatorios y documentaci&oacute;n
+            relacionada con tu visita. Para verificar tu identidad al gestionar citas
+            se emplea una llamada perdida gratuita y, para prevenir abuso, la
+            direcci&oacute;n IP se transforma mediante una huella criptogr&aacute;fica
+            (hash SHA-256) temporal sin almacenarse en claro.
           </p>
         </section>
 
         <section style={{ marginBottom: "18px" }}>
           <h2 style={{ fontSize: "16px", margin: "0 0 6px", color: "#0f172a" }}>
-            3. Base jurídica
+            3. Base jur&iacute;dica
           </h2>
           <p style={{ margin: 0 }}>
-            La base legal es la aplicación de medidas precontractuales o la
-            ejecución del servicio de reserva solicitado por el cliente (art.
-            6.1.b del RGPD) y el interés legítimo en la seguridad de la
-            plataforma frente a abuso automatizado (art. 6.1.f del RGPD).
+            La base legal es la aplicaci&oacute;n de medidas precontractuales o la
+            ejecuci&oacute;n del servicio de reserva solicitado por el cliente (art.
+            6.1.b del RGPD) y el inter&eacute;s leg&iacute;timo en la seguridad de la
+            plataforma frente a abuso automatizado o accesos no autorizados (art.
+            6.1.f del RGPD).
           </p>
         </section>
 
@@ -129,24 +135,26 @@ export default async function PrivacyPage() {
             4. Encargados del tratamiento
           </h2>
           <p style={{ margin: 0 }}>
-            Los datos se procesan a través de proveedores de alojamiento web,
-            base de datos, notificaciones y procesamiento del asistente de IA
-            necesarios para prestar el servicio. No vendas ni cedas los datos a
-            terceros con fines publicitarios; no introduzcas datos médicos
-            sensibles ni datos bancarios en el chat.
+            Los datos se procesan a trav&eacute;s de proveedores de alojamiento web,
+            base de datos, telefon&iacute;a de verificaci&oacute;n, env&iacute;o de
+            correo electr&oacute;nico, notificaciones y procesamiento del asistente de
+            IA necesarios para prestar el servicio. No cedemos datos a terceros con
+            fines publicitarios; no introduzcas datos m&eacute;dicos sensibles ni
+            datos bancarios en el chat.
           </p>
         </section>
 
         <section style={{ marginBottom: "18px" }}>
           <h2 style={{ fontSize: "16px", margin: "0 0 6px", color: "#0f172a" }}>
-            5. Conservación y anonimización
+            5. Conservaci&oacute;n, anonimizaci&oacute;n y supresi&oacute;n
           </h2>
           <p style={{ margin: 0 }}>
             Los datos personales se conservan mientras sean necesarios para la
-            gestión de la cita y las obligaciones legales aplicables. Cuando el
-            titular solicite la supresión, el negocio puede anonimizar la cita
-            eliminando nombre, teléfono y notas desde el panel de
-            administración.
+            gesti&oacute;n de la cita y las obligaciones legales aplicables. Cuando el
+            titular solicite la rectificaci&oacute;n o supresi&oacute;n, el negocio
+            puede actualizar, anonimizar (eliminando nombre, tel&eacute;fono, email y
+            notas) o eliminar definitivamente el registro desde el panel de
+            administraci&oacute;n.
           </p>
         </section>
 
@@ -155,10 +163,10 @@ export default async function PrivacyPage() {
             6. Derechos del titular
           </h2>
           <p style={{ margin: 0 }}>
-            Puedes solicitar el acceso, rectificación, supresión, limitación u
-            oposición al tratamiento de tus datos escribiendo a{" "}
-            <strong>[privacidad@ejemplo.es]</strong>. También puedes presentar
-            una reclamación ante la Agencia Española de Protección de Datos (
+            Puedes solicitar el acceso, rectificaci&oacute;n, supresi&oacute;n, limitaci&oacute;n u
+            oposici&oacute;n al tratamiento de tus datos escribiendo a{" "}
+            <strong>[privacidad@ejemplo.es]</strong>. Tambi&eacute;n puedes presentar
+            una reclamaci&oacute;n ante la Agencia Espa&ntilde;ola de Protecci&oacute;n de Datos (
             <a
               href="https://www.aepd.es"
               target="_blank"

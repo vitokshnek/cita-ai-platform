@@ -5,6 +5,7 @@ import {
   calendarDateInTimeZone,
   loadDayAvailability,
   timeInTimeZone,
+  zonedDateTime,
 } from "@/lib/availability";
 import {
   isEmailConfigured,
@@ -16,6 +17,8 @@ import { createAdminClient } from "@/lib/supabase";
 export const runtime = "nodejs";
 
 const businessIdSchema = z.string().uuid();
+const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+const TIME_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 const cancelRequestSchema = z
   .object({
@@ -33,10 +36,39 @@ const anonymizeRequestSchema = z
   })
   .strict();
 
+const updateRequestSchema = z
+  .object({
+    businessId: z.string().uuid(),
+    appointmentId: z.string().uuid(),
+    action: z.literal("update"),
+    serviceId: z.string().uuid(),
+    date: z.string().regex(ISO_DATE_REGEX),
+    time: z.string().regex(TIME_REGEX),
+    status: z.enum(["confirmed", "cancelled"]),
+    customerName: z.string().trim().min(2).max(120),
+    customerPhone: z.string().trim().max(30).nullable().optional(),
+    customerEmail: z.string().trim().max(254).nullable().optional(),
+    notes: z.string().trim().max(500).nullable().optional(),
+    notifyCustomer: z.boolean().optional(),
+  })
+  .strict();
+
 const patchAppointmentSchema = z.union([
   cancelRequestSchema,
   anonymizeRequestSchema,
+  updateRequestSchema,
 ]);
+
+function isValidIsoDate(value: string): boolean {
+  if (!ISO_DATE_REGEX.test(value)) return false;
+  const [year, month, day] = value.split("-").map(Number);
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  return (
+    parsed.getUTCFullYear() === year &&
+    parsed.getUTCMonth() === month - 1 &&
+    parsed.getUTCDate() === day
+  );
+}
 
 function normalizeAndValidateManualPhone(raw: string): string | null {
   const trimmed = raw.trim();
@@ -75,7 +107,7 @@ export async function GET(request: Request) {
 
   if (!parsedId.success) {
     return Response.json(
-      { ok: false, error: "Debes indicar un businessId UUID válido." },
+      { ok: false, error: "Debes indicar un businessId UUID v\u00e1lido." },
       { status: 400 },
     );
   }
@@ -88,7 +120,7 @@ export async function GET(request: Request) {
   } catch (error) {
     console.error("[/api/appointments] createAdminClient error:", error);
     return Response.json(
-      { ok: false, error: "Error de configuración de Supabase." },
+      { ok: false, error: "Error de configuraci\u00f3n de Supabase." },
       { status: 500 },
     );
   }
@@ -134,7 +166,7 @@ export async function GET(request: Request) {
   const businessName =
     typeof businessRecord?.name === "string" && businessRecord.name.trim()
       ? businessRecord.name.trim()
-      : "Clínica Dental";
+      : "Cl\u00ednica Dental";
 
   const servicesMap = new Map<string, { name: string; duration: number }>();
   const formattedServices = (services ?? []).map((service) => {
@@ -159,6 +191,7 @@ export async function GET(request: Request) {
     const svc = servicesMap.get(row.service_id);
     return {
       id: row.id,
+      serviceId: row.service_id,
       customerName: row.customer_name,
       customerPhone: row.customer_phone ?? null,
       customerEmail: row.customer_email ?? null,
@@ -192,7 +225,7 @@ export async function POST(request: Request) {
   if (!parsed.success) {
     const firstIssue = parsed.error.issues[0]?.message;
     return Response.json(
-      { ok: false, error: firstIssue ?? "Datos inválidos para crear la cita." },
+      { ok: false, error: firstIssue ?? "Datos inv\u00e1lidos para crear la cita." },
       { status: 400 },
     );
   }
@@ -214,7 +247,7 @@ export async function POST(request: Request) {
       {
         ok: false,
         error:
-          "El teléfono de contacto es obligatorio y debe tener entre 9 y 15 dígitos (con prefijo + opcional).",
+          "El tel\u00e9fono de contacto es obligatorio y debe tener entre 9 y 15 d\u00edgitos (con prefijo + opcional).",
       },
       { status: 400 },
     );
@@ -226,7 +259,7 @@ export async function POST(request: Request) {
   } catch (error) {
     console.error("[/api/appointments] createAdminClient error:", error);
     return Response.json(
-      { ok: false, error: "Error de configuración de Supabase." },
+      { ok: false, error: "Error de configuraci\u00f3n de Supabase." },
       { status: 500 },
     );
   }
@@ -251,7 +284,7 @@ export async function POST(request: Request) {
         ok: false,
         error:
           availability.closedReason ??
-          "Esa hora ya no está libre. Elige otro hueco disponible.",
+          "Esa hora ya no est\u00e1 libre. Elige otro hueco disponible.",
       },
       { status: 409 },
     );
@@ -266,7 +299,7 @@ export async function POST(request: Request) {
       return Response.json(
         {
           ok: false,
-          error: "El email indicado no tiene un formato válido.",
+          error: "El email indicado no tiene un formato v\u00e1lido.",
         },
         { status: 400 },
       );
@@ -334,6 +367,7 @@ export async function POST(request: Request) {
       ok: true,
       appointment: {
         id: created.id,
+        serviceId: created.service_id,
         customerName: created.customer_name,
         customerPhone: created.customer_phone ?? null,
         customerEmail: created.customer_email ?? null,
@@ -360,7 +394,7 @@ export async function PATCH(request: Request) {
   );
   if (!parsed.success) {
     return Response.json(
-      { ok: false, error: "Datos inválidos para actualizar la cita." },
+      { ok: false, error: "Datos inv\u00e1lidos para actualizar la cita." },
       { status: 400 },
     );
   }
@@ -371,7 +405,7 @@ export async function PATCH(request: Request) {
   } catch (error) {
     console.error("[/api/appointments] createAdminClient error:", error);
     return Response.json(
-      { ok: false, error: "Error de configuración de Supabase." },
+      { ok: false, error: "Error de configuraci\u00f3n de Supabase." },
       { status: 500 },
     );
   }
@@ -444,6 +478,241 @@ export async function PATCH(request: Request) {
     });
   }
 
+  if ("action" in parsed.data && parsed.data.action === "update") {
+    const {
+      businessId,
+      appointmentId,
+      serviceId,
+      date,
+      time,
+      status,
+      customerName,
+      customerPhone,
+      customerEmail,
+      notes,
+      notifyCustomer,
+    } = parsed.data;
+
+    if (!isValidIsoDate(date)) {
+      return Response.json(
+        { ok: false, error: "La fecha indicada no es v\u00e1lida." },
+        { status: 400 },
+      );
+    }
+
+    const rawPhone = customerPhone?.trim() ?? "";
+    let normalizedPhone: string | null = null;
+    if (rawPhone) {
+      normalizedPhone = normalizeAndValidateManualPhone(rawPhone);
+      if (!normalizedPhone) {
+        return Response.json(
+          {
+            ok: false,
+            error:
+              "El tel\u00e9fono debe tener entre 9 y 15 d\u00edgitos (prefijo + opcional) o dejarse vac\u00edo.",
+          },
+          { status: 400 },
+        );
+      }
+    }
+
+    const rawEmail = customerEmail?.trim() ?? "";
+    let normalizedEmail: string | null = null;
+    if (rawEmail) {
+      normalizedEmail = normalizeAndValidateEmail(rawEmail);
+      if (!normalizedEmail) {
+        return Response.json(
+          { ok: false, error: "El email indicado no tiene un formato v\u00e1lido." },
+          { status: 400 },
+        );
+      }
+    }
+
+    const cleanNotes = notes?.trim() ? notes.trim() : null;
+
+    const [
+      { data: existing, error: existingError },
+      { data: business, error: businessError },
+      { data: service, error: serviceError },
+    ] = await Promise.all([
+      supabase
+        .from("appointments")
+        .select(
+          "id, service_id, customer_name, customer_phone, customer_email, reminder_sent_at, notes, starts_at, ends_at, status",
+        )
+        .eq("id", appointmentId)
+        .eq("business_id", businessId)
+        .maybeSingle(),
+      supabase
+        .from("businesses")
+        .select("name, timezone")
+        .eq("id", businessId)
+        .maybeSingle(),
+      supabase
+        .from("services")
+        .select("id, name, duration_minutes")
+        .eq("id", serviceId)
+        .eq("business_id", businessId)
+        .maybeSingle(),
+    ]);
+
+    if (existingError || businessError || serviceError) {
+      console.error("[/api/appointments] PATCH update select error:", {
+        existingError,
+        businessError,
+        serviceError,
+      });
+      return Response.json(
+        { ok: false, error: "No se pudo consultar la cita o el servicio." },
+        { status: 500 },
+      );
+    }
+
+    if (!existing) {
+      return Response.json(
+        { ok: false, error: "La cita no existe." },
+        { status: 404 },
+      );
+    }
+
+    if (!service) {
+      return Response.json(
+        { ok: false, error: "El servicio seleccionado no pertenece a este negocio." },
+        { status: 404 },
+      );
+    }
+
+    const timeZone = business?.timezone || "Europe/Madrid";
+    const businessName = business?.name?.trim() || "Cita";
+    const prevStart = new Date(existing.starts_at);
+    const prevDate = calendarDateInTimeZone(prevStart, timeZone);
+    const prevTime = timeInTimeZone(prevStart, timeZone);
+
+    const newStart = zonedDateTime(date, time, timeZone);
+    if (Number.isNaN(newStart.getTime())) {
+      return Response.json(
+        { ok: false, error: "No se pudo interpretar la fecha u hora indicada." },
+        { status: 400 },
+      );
+    }
+    const newEnd = new Date(newStart.getTime() + service.duration_minutes * 60_000);
+
+    const slotChanged =
+      prevDate !== date || prevTime !== time || existing.service_id !== serviceId;
+    const reactivated = existing.status !== "confirmed" && status === "confirmed";
+    const emailChanged = (existing.customer_email ?? null) !== normalizedEmail;
+    const shouldResetReminder = slotChanged || reactivated || emailChanged;
+
+    const { data: updated, error: updateError } = await supabase
+      .from("appointments")
+      .update({
+        service_id: serviceId,
+        customer_name: customerName.trim(),
+        customer_phone: normalizedPhone,
+        customer_email: normalizedEmail,
+        notes: cleanNotes,
+        starts_at: newStart.toISOString(),
+        ends_at: newEnd.toISOString(),
+        status,
+        ...(shouldResetReminder ? { reminder_sent_at: null } : {}),
+      })
+      .eq("id", appointmentId)
+      .eq("business_id", businessId)
+      .select(
+        "id, service_id, customer_name, customer_phone, customer_email, reminder_sent_at, notes, starts_at, ends_at, status",
+      )
+      .single();
+
+    if (updateError?.code === "23P01") {
+      return Response.json(
+        {
+          ok: false,
+          error:
+            "Ese horario se solapa con otra cita confirmada. Elige otra hora o cancela la cita en conflicto.",
+        },
+        { status: 409 },
+      );
+    }
+
+    if (updateError || !updated) {
+      console.error("[/api/appointments] PATCH update error:", updateError);
+      return Response.json(
+        { ok: false, error: "No se pudo actualizar la cita." },
+        { status: 500 },
+      );
+    }
+
+    const updatedStart = new Date(updated.starts_at);
+    const updatedEnd = new Date(updated.ends_at);
+    const localDate = calendarDateInTimeZone(updatedStart, timeZone);
+    const localStartTime = timeInTimeZone(updatedStart, timeZone);
+
+    let emailSent = false;
+    if (notifyCustomer && updated.customer_email && isEmailConfigured()) {
+      try {
+        if (updated.status === "cancelled") {
+          await sendAppointmentEmail({
+            kind: "cancelled",
+            to: updated.customer_email,
+            customerName: updated.customer_name,
+            businessName,
+            serviceName: service.name,
+            date: localDate,
+            time: localStartTime,
+            timeZone,
+          });
+        } else if (slotChanged) {
+          await sendAppointmentEmail({
+            kind: "rescheduled",
+            to: updated.customer_email,
+            customerName: updated.customer_name,
+            businessName,
+            serviceName: service.name,
+            date: localDate,
+            time: localStartTime,
+            timeZone,
+            previousDate: prevDate,
+            previousTime: prevTime,
+          });
+        } else {
+          await sendAppointmentEmail({
+            kind: "created",
+            to: updated.customer_email,
+            customerName: updated.customer_name,
+            businessName,
+            serviceName: service.name,
+            date: localDate,
+            time: localStartTime,
+            timeZone,
+          });
+        }
+        emailSent = true;
+      } catch (mailError) {
+        console.error("[/api/appointments] PATCH update email error:", mailError);
+      }
+    }
+
+    return Response.json({
+      ok: true,
+      emailSent,
+      appointment: {
+        id: updated.id,
+        serviceId: updated.service_id,
+        customerName: updated.customer_name,
+        customerPhone: updated.customer_phone ?? null,
+        customerEmail: updated.customer_email ?? null,
+        reminderSentAt: updated.reminder_sent_at ?? null,
+        notes: updated.notes ?? null,
+        status: updated.status,
+        serviceName: service.name,
+        durationMinutes: service.duration_minutes,
+        date: localDate,
+        startTime: localStartTime,
+        endTime: timeInTimeZone(updatedEnd, timeZone),
+      },
+    });
+  }
+
   const { businessId, appointmentId, status } = parsed.data as z.infer<
     typeof cancelRequestSchema
   >;
@@ -503,4 +772,60 @@ export async function PATCH(request: Request) {
     ok: true,
     appointment: { id: data.id, status: data.status },
   });
+}
+
+export async function DELETE(request: Request) {
+  const unauthorized = requireAdmin(request);
+  if (unauthorized) return unauthorized;
+
+  const { searchParams } = new URL(request.url);
+  const parsedBusinessId = businessIdSchema.safeParse(
+    searchParams.get("businessId"),
+  );
+  const parsedAppointmentId = businessIdSchema.safeParse(
+    searchParams.get("appointmentId") ?? searchParams.get("id"),
+  );
+
+  if (!parsedBusinessId.success || !parsedAppointmentId.success) {
+    return Response.json(
+      { ok: false, error: "Debes indicar businessId y appointmentId v\u00e1lidos." },
+      { status: 400 },
+    );
+  }
+
+  let supabase;
+  try {
+    supabase = createAdminClient();
+  } catch (error) {
+    console.error("[/api/appointments] createAdminClient error:", error);
+    return Response.json(
+      { ok: false, error: "Error de configuraci\u00f3n de Supabase." },
+      { status: 500 },
+    );
+  }
+
+  const { data, error } = await supabase
+    .from("appointments")
+    .delete()
+    .eq("id", parsedAppointmentId.data)
+    .eq("business_id", parsedBusinessId.data)
+    .select("id")
+    .maybeSingle();
+
+  if (error) {
+    console.error("[/api/appointments] DELETE error:", error);
+    return Response.json(
+      { ok: false, error: "No se pudo eliminar la cita." },
+      { status: 500 },
+    );
+  }
+
+  if (!data) {
+    return Response.json(
+      { ok: false, error: "La cita no existe o ya fue eliminada." },
+      { status: 404 },
+    );
+  }
+
+  return Response.json({ ok: true, deletedId: data.id });
 }

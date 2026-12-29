@@ -547,6 +547,54 @@ export type Database = {
         };
         Relationships: [];
       };
+      booking_verifications: {
+        Row: {
+          id: string;
+          business_id: string;
+          session_id: string;
+          channel: "call" | "email";
+          phone_normalized: string;
+          phone_match_key: string;
+          ip_hash: string;
+          status: "pending" | "verified" | "expired";
+          expires_at: string;
+          verified_at: string | null;
+          verified_until: string | null;
+          provider_call_sid: string | null;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          business_id: string;
+          session_id: string;
+          channel?: "call" | "email";
+          phone_normalized: string;
+          phone_match_key: string;
+          ip_hash: string;
+          status?: "pending" | "verified" | "expired";
+          expires_at: string;
+          verified_at?: string | null;
+          verified_until?: string | null;
+          provider_call_sid?: string | null;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          business_id?: string;
+          session_id?: string;
+          channel?: "call" | "email";
+          phone_normalized?: string;
+          phone_match_key?: string;
+          ip_hash?: string;
+          status?: "pending" | "verified" | "expired";
+          expires_at?: string;
+          verified_at?: string | null;
+          verified_until?: string | null;
+          provider_call_sid?: string | null;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
     };
     Views: Record<string, never>;
     Functions: {
