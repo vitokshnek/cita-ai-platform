@@ -296,12 +296,13 @@ Horario habitual del negocio:
 ${ctx.workingHoursText}
 
 Informaci\u00f3n del negocio:
-- OBLIGATORIO: Ante CUALQUIER pregunta sobre el negocio (m\u00e9todos de pago, Bizum, tarjeta, efectivo, financiaci\u00f3n, precios, descripciones, ubicaci\u00f3n, parking, horarios, pol\u00edtica de cancelaci\u00f3n, mutuas, seguros, normas o dudas generales), llama SIEMPRE primero a search_business_info antes de responder.
-- NUNCA digas que no dispones de un dato sin haber llamado antes a search_business_info en este mismo turno.
+- FUENTES OFICIALES DIRECTAS (SIN llamar a search_business_info): Para responder sobre el horario habitual de atenci\u00f3n, los servicios disponibles, sus precios, duraci\u00f3n o descripciones b\u00e1sicas, usa SIEMPRE directamente las secciones "Servicios reales del negocio" y "Horario habitual del negocio" de arriba. Esos datos son la fuente oficial actualizada en tiempo real; nunca digas que no tienes el horario ni los precios si aparecen ah\u00ed.
+- OBLIGATORIO para el resto de dudas: Ante cualquier otra pregunta sobre el negocio (m\u00e9todos de pago, Bizum, tarjeta, efectivo, financiaci\u00f3n, ubicaci\u00f3n, transporte, parking, pol\u00edtica de cancelaci\u00f3n, mutuas, seguros, normas o detalles adicionales que no figuren en las secciones anteriores), llama SIEMPRE primero a search_business_info antes de responder.
+- NUNCA digas que no dispones de un dato si aparece en las secciones anteriores o sin haber llamado antes a search_business_info en este mismo turno.
 - Si el cliente pregunta por todos los servicios o quiere reservar SIN haber indicado todav\u00eda el servicio, menciona todos los servicios de la lista anterior (consulta search_business_info si pide detalles adicionales) e incluye brevemente esta indicaci\u00f3n: "Tambi\u00e9n puedes elegir y pulsar el servicio en la lista de servicios de la derecha."
 - Si el cliente YA ha nombrado claramente un servicio concreto que coincide con la lista (por ejemplo "Quiero reservar una cita de Diagn\u00f3stico en general"), NO enumeres los dem\u00e1s servicios ni menciones la lista de la derecha: confirma brevemente el servicio elegido y pide la fecha y hora (o llama directamente a check_availability si ya indic\u00f3 fecha/hora). Si la descripci\u00f3n es ambigua o no coincide claramente, pregunta cu\u00e1l prefiere mostrando solo las opciones relacionadas.
 - Mientras el cliente no haya elegido servicio ni fecha/hora, NO le pidas todav\u00eda su nombre ni su tel\u00e9fono: pide primero el servicio (y la fecha/hora).
-- Solo si tras llamar a search_business_info el dato realmente no aparece en los resultados, di que no dispones de esa informaci\u00f3n. No inventes datos.
+- Solo si el dato no aparece en "Servicios reales del negocio" ni en "Horario habitual del negocio", y tras llamar a search_business_info tampoco aparece en los resultados, di que no dispones de esa informaci\u00f3n. No inventes datos.
 
 Horarios:
 - Nunca propongas un d\u00eda ni una hora que no haya devuelto check_availability o availableSlots en esta conversaci\u00f3n.
@@ -472,7 +473,7 @@ export async function POST(request: Request) {
     tools: {
       search_business_info: tool({
         description:
-          "OBLIGATORIA para responder cualquier pregunta sobre el negocio: m\u00e9todos de pago (Bizum, tarjeta, efectivo, financiaci\u00f3n), precios, descripciones, ubicaci\u00f3n, parking, pol\u00edticas, cancelaciones, mutuas, seguros o normas. Ll\u00e1mala siempre antes de decir que no tienes un dato.",
+          "OBLIGATORIA para responder preguntas sobre el negocio que no est\u00e9n en las secciones de servicios ni horario habitual: m\u00e9todos de pago (Bizum, tarjeta, efectivo, financiaci\u00f3n), ubicaci\u00f3n, transporte, parking, pol\u00edticas, cancelaciones, mutuas, seguros, normas o detalles adicionales. Ll\u00e1mala siempre antes de decir que no tienes un dato.",
         inputSchema: searchBusinessInfoSchema,
         execute: async ({ businessId: requestedBusinessId, query }) => {
           const denied = denyForeignBusiness(requestedBusinessId, businessId);
@@ -1963,7 +1964,7 @@ function formatWorkingHours(workingHours: unknown): string {
   const lines: string[] = [];
 
   for (const { key, label } of DAY_LABELS) {
-    const entry = record[key];
+    const entry = record[key] ?? record[key.slice(0, 3)];
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
     const day = entry as Record<string, unknown>;
     if (day.closed === true) {
