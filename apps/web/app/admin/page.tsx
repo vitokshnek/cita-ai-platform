@@ -2,6 +2,10 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import {
+  AdminCatalogConfig,
+  AdminSyncedKnowledge,
+} from "@/components/admin-catalog";
 import { AdminTimeGreeting, AdminVideoBackdrop } from "@/components/video-slot";
 
 type AppointmentItem = {
@@ -182,6 +186,7 @@ export default function AdminPage() {
   const [editingChunkId, setEditingChunkId] = useState<string | null>(null);
   const [editingChunkContent, setEditingChunkContent] = useState("");
   const [updatingChunkId, setUpdatingChunkId] = useState<string | null>(null);
+  const [catalogRefreshKey, setCatalogRefreshKey] = useState(0);
 
   const clearManualState = useCallback(() => {
     setIsManualOpen(false);
@@ -1443,7 +1448,7 @@ export default function AdminPage() {
                   cursor: "pointer",
                 }}
               >
-                {showConfig ? "Ocultar ID" : "Configuración"}
+                {showConfig ? "Cerrar configuraci\u00f3n" : "Configuraci\u00f3n"}
               </button>
               <button
                 type="button"
@@ -1465,34 +1470,57 @@ export default function AdminPage() {
           </div>
 
           {showConfig && (
-            <div style={{ marginTop: "12px" }}>
-              <label
-                htmlFor="businessId"
-                style={{
-                  display: "block",
-                  fontSize: "11px",
-                  fontWeight: 600,
-                  color: "#475569",
-                  marginBottom: "4px",
+            <div>
+              <AdminCatalogConfig
+                businessId={businessId}
+                refreshKey={catalogRefreshKey}
+                onCatalogChanged={() => {
+                  setCatalogRefreshKey((k) => k + 1);
+                  void loadAppointments(businessId);
                 }}
-              >
-                Business ID (UUID de Supabase)
-              </label>
-              <input
-                id="businessId"
-                type="text"
-                value={businessId}
-                onChange={(e) => handleBusinessIdChange(e.target.value)}
-                style={{
-                  width: "100%",
-                  boxSizing: "border-box",
-                  fontSize: "13px",
-                  padding: "7px 10px",
-                  border: "1px solid #cbd5e1",
-                  borderRadius: "8px",
-                  fontFamily: "monospace",
-                }}
+                onUnauthorized={handleUnauthorized}
               />
+              <details style={{ marginTop: "12px" }}>
+                <summary
+                  style={{
+                    fontSize: "11px",
+                    fontWeight: 600,
+                    color: "#64748b",
+                    cursor: "pointer",
+                  }}
+                >
+                  Opciones t&eacute;cnicas (Business ID)
+                </summary>
+                <div style={{ marginTop: "8px" }}>
+                  <label
+                    htmlFor="businessId"
+                    style={{
+                      display: "block",
+                      fontSize: "11px",
+                      fontWeight: 600,
+                      color: "#475569",
+                      marginBottom: "4px",
+                    }}
+                  >
+                    Business ID (UUID de Supabase)
+                  </label>
+                  <input
+                    id="businessId"
+                    type="text"
+                    value={businessId}
+                    onChange={(e) => handleBusinessIdChange(e.target.value)}
+                    style={{
+                      width: "100%",
+                      boxSizing: "border-box",
+                      fontSize: "13px",
+                      padding: "7px 10px",
+                      border: "1px solid #cbd5e1",
+                      borderRadius: "8px",
+                      fontFamily: "monospace",
+                    }}
+                  />
+                </div>
+              </details>
             </div>
           )}
         </header>
@@ -1889,7 +1917,10 @@ export default function AdminPage() {
               </div>
               <button
                 type="button"
-                onClick={() => void loadKnowledge(businessId)}
+                onClick={() => {
+                  void loadKnowledge(businessId);
+                  setCatalogRefreshKey((k) => k + 1);
+                }}
                 disabled={knowledgeLoading}
                 style={{
                   fontSize: "12px",
@@ -1914,6 +1945,13 @@ export default function AdminPage() {
                 gap: "12px",
               }}
             >
+              <AdminSyncedKnowledge
+                businessId={businessId}
+                refreshKey={catalogRefreshKey}
+                onOpenConfig={() => setShowConfig(true)}
+                onUnauthorized={handleUnauthorized}
+              />
+
               <form
                 onSubmit={handleAddKnowledge}
                 style={{ display: "flex", flexDirection: "column", gap: "8px" }}
