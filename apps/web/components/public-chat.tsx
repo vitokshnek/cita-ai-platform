@@ -1567,6 +1567,7 @@ export default function PublicChat({
               display: "flex",
               alignItems: "center",
               justifyContent: "space-between",
+              flexWrap: "wrap",
               gap: "12px",
             }}
           >
@@ -1579,21 +1580,46 @@ export default function PublicChat({
               </p>
             </div>
 
-            <button
-              type="button"
-              onClick={handleResetChat}
+            <div
               style={{
-                fontSize: "12px",
-                padding: "6px 10px",
-                borderRadius: "8px",
-                border: "1px solid #cbd5e1",
-                backgroundColor: "#ffffff",
-                cursor: "pointer",
-                whiteSpace: "nowrap",
+                display: "flex",
+                alignItems: "center",
+                gap: "8px",
+                flexWrap: "wrap",
               }}
             >
-              Limpiar chat
-            </button>
+              <Link
+                href="/sobre-nosotros"
+                style={{
+                  fontSize: "12px",
+                  fontWeight: 600,
+                  padding: "6px 10px",
+                  borderRadius: "8px",
+                  border: "1px solid #bfdbfe",
+                  backgroundColor: "#eff6ff",
+                  color: "#1d4ed8",
+                  textDecoration: "none",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                Sobre nosotros
+              </Link>
+              <button
+                type="button"
+                onClick={handleResetChat}
+                style={{
+                  fontSize: "12px",
+                  padding: "6px 10px",
+                  borderRadius: "8px",
+                  border: "1px solid #cbd5e1",
+                  backgroundColor: "#ffffff",
+                  cursor: "pointer",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                Limpiar chat
+              </button>
+            </div>
           </header>
 
           <section

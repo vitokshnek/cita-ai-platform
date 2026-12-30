@@ -48,7 +48,7 @@ export default async function PrivacyPage() {
       >
         <div style={{ marginBottom: "18px" }}>
           <Link
-            href="/"
+            href="/reservar"
             style={{
               fontSize: "13px",
               color: "#2563eb",

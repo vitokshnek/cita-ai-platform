@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { AdminTimeGreeting, AdminVideoBackdrop } from "@/components/video-slot";
 
 type AppointmentItem = {
   id: string;
@@ -1094,7 +1095,7 @@ export default function AdminPage() {
             caracteres) en el entorno del servidor.
           </p>
           <Link
-            href="/"
+            href="/reservar"
             style={{
               fontSize: "13px",
               color: "#2563eb",
@@ -1113,25 +1114,32 @@ export default function AdminPage() {
     return (
       <main
         style={{
+          position: "relative",
           minHeight: "100vh",
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
           padding: "20px",
           boxSizing: "border-box",
+          overflow: "hidden",
         }}
       >
+        <AdminVideoBackdrop src="/videos/admin-welcome-bg.mp4" />
         <div
           style={{
+            position: "relative",
+            zIndex: 1,
             width: "100%",
-            maxWidth: "400px",
-            backgroundColor: "#ffffff",
-            border: "1px solid #e2e8f0",
-            borderRadius: "14px",
-            padding: "24px",
-            boxShadow: "0 1px 3px rgba(15, 23, 42, 0.06)",
+            maxWidth: "420px",
+            backgroundColor: "rgba(255, 255, 255, 0.96)",
+            backdropFilter: "blur(8px)",
+            border: "1px solid rgba(226, 232, 240, 0.9)",
+            borderRadius: "16px",
+            padding: "26px 24px",
+            boxShadow: "0 20px 45px rgba(15, 23, 42, 0.35)",
           }}
         >
+          <AdminTimeGreeting />
           <h1 style={{ margin: "0 0 6px", fontSize: "20px", fontWeight: 700 }}>
             Panel de administración
           </h1>
@@ -1214,7 +1222,7 @@ export default function AdminPage() {
 
           <div style={{ marginTop: "16px", textAlign: "center" }}>
             <Link
-              href="/"
+              href="/reservar"
               style={{
                 fontSize: "12px",
                 color: "#2563eb",
@@ -1301,9 +1309,32 @@ export default function AdminPage() {
               </p>
             </div>
 
-            <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+            <div
+              style={{
+                display: "flex",
+                gap: "8px",
+                alignItems: "center",
+                flexWrap: "wrap",
+              }}
+            >
               <Link
-                href="/"
+                href="/presentacion-ia"
+                style={{
+                  fontSize: "12px",
+                  fontWeight: 600,
+                  padding: "6px 10px",
+                  borderRadius: "8px",
+                  border: "1px solid #bfdbfe",
+                  backgroundColor: "#eff6ff",
+                  color: "#1d4ed8",
+                  textDecoration: "none",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                Presentaci&oacute;n Cita-AI
+              </Link>
+              <Link
+                href="/reservar"
                 style={{
                   fontSize: "12px",
                   padding: "6px 10px",
@@ -1312,6 +1343,7 @@ export default function AdminPage() {
                   backgroundColor: "#ffffff",
                   color: "#0f172a",
                   textDecoration: "none",
+                  whiteSpace: "nowrap",
                 }}
               >
                 Abrir chat público
