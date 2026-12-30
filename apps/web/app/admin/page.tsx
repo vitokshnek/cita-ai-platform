@@ -179,6 +179,9 @@ export default function AdminPage() {
   const [newChunkText, setNewChunkText] = useState("");
   const [savingChunk, setSavingChunk] = useState(false);
   const [deletingChunkId, setDeletingChunkId] = useState<string | null>(null);
+  const [editingChunkId, setEditingChunkId] = useState<string | null>(null);
+  const [editingChunkContent, setEditingChunkContent] = useState("");
+  const [updatingChunkId, setUpdatingChunkId] = useState<string | null>(null);
 
   const clearManualState = useCallback(() => {
     setIsManualOpen(false);
@@ -1011,9 +1014,84 @@ export default function AdminPage() {
     }
   }
 
+  function handleStartEditKnowledge(chunk: { id: string; content: string }) {
+    if (updatingChunkId || deletingChunkId) return;
+    setKnowledgeError(null);
+    setEditingChunkId(chunk.id);
+    setEditingChunkContent(chunk.content);
+  }
+
+  function handleCancelEditKnowledge() {
+    if (updatingChunkId) return;
+    setEditingChunkId(null);
+    setEditingChunkContent("");
+  }
+
+  async function handleSaveEditKnowledge(chunkId: string) {
+    const trimmedBusinessId = businessId.trim();
+    const trimmedContent = editingChunkContent.trim();
+    if (
+      !UUID_REGEX.test(trimmedBusinessId) ||
+      updatingChunkId ||
+      deletingChunkId
+    ) {
+      return;
+    }
+    if (!trimmedContent) {
+      setKnowledgeError("El contenido del bloque no puede quedar vac\u00edo.");
+      return;
+    }
+
+    setUpdatingChunkId(chunkId);
+    setKnowledgeError(null);
+    try {
+      const res = await fetch("/api/knowledge", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          businessId: trimmedBusinessId,
+          id: chunkId,
+          content: trimmedContent,
+        }),
+      });
+
+      if (res.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        error?: string;
+      } | null;
+
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || "No se pudo actualizar el bloque.");
+      }
+
+      setEditingChunkId(null);
+      setEditingChunkContent("");
+      await loadKnowledge(trimmedBusinessId);
+    } catch (err) {
+      setKnowledgeError(
+        err instanceof Error
+          ? err.message
+          : "No se pudo actualizar el bloque.",
+      );
+    } finally {
+      setUpdatingChunkId(null);
+    }
+  }
+
   async function handleDeleteKnowledge(chunkId: string) {
     const trimmedBusinessId = businessId.trim();
-    if (!UUID_REGEX.test(trimmedBusinessId) || deletingChunkId) return;
+    if (
+      !UUID_REGEX.test(trimmedBusinessId) ||
+      deletingChunkId ||
+      updatingChunkId
+    ) {
+      return;
+    }
 
     setDeletingChunkId(chunkId);
     setKnowledgeError(null);
@@ -1035,6 +1113,11 @@ export default function AdminPage() {
 
       if (!res.ok || !data?.ok) {
         throw new Error(data?.error || "No se pudo borrar el bloque.");
+      }
+
+      if (editingChunkId === chunkId) {
+        setEditingChunkId(null);
+        setEditingChunkContent("");
       }
 
       await loadKnowledge(trimmedBusinessId);
@@ -1898,51 +1981,171 @@ export default function AdminPage() {
                 </p>
               )}
 
-              {chunks.map((chunk) => (
-                <div
-                  key={chunk.id}
-                  style={{
-                    border: "1px solid #e2e8f0",
-                    borderRadius: "10px",
-                    padding: "10px 12px",
-                    backgroundColor: "#f8fafc",
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "flex-start",
-                    gap: "10px",
-                  }}
-                >
-                  <p
+              {chunks.map((chunk) => {
+                const isEditing = editingChunkId === chunk.id;
+                const isUpdating = updatingChunkId === chunk.id;
+                const isDeleting = deletingChunkId === chunk.id;
+                const isBusy = Boolean(updatingChunkId || deletingChunkId);
+
+                if (isEditing) {
+                  return (
+                    <div
+                      key={chunk.id}
+                      style={{
+                        border: "1px solid #93c5fd",
+                        borderRadius: "10px",
+                        padding: "10px 12px",
+                        backgroundColor: "#ffffff",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: "8px",
+                      }}
+                    >
+                      <textarea
+                        value={editingChunkContent}
+                        onChange={(e) => setEditingChunkContent(e.target.value)}
+                        rows={4}
+                        maxLength={8000}
+                        disabled={isUpdating}
+                        style={{
+                          width: "100%",
+                          boxSizing: "border-box",
+                          fontSize: "13px",
+                          lineHeight: 1.45,
+                          padding: "8px 10px",
+                          borderRadius: "8px",
+                          border: "1px solid #cbd5e1",
+                          color: "#0f172a",
+                          resize: "vertical",
+                          fontFamily: "inherit",
+                          outline: "none",
+                        }}
+                      />
+                      <div
+                        style={{
+                          display: "flex",
+                          justifyContent: "flex-end",
+                          gap: "6px",
+                          flexWrap: "wrap",
+                        }}
+                      >
+                        <button
+                          type="button"
+                          onClick={handleCancelEditKnowledge}
+                          disabled={isUpdating}
+                          style={{
+                            fontSize: "12px",
+                            padding: "5px 10px",
+                            borderRadius: "8px",
+                            border: "1px solid #cbd5e1",
+                            backgroundColor: "#ffffff",
+                            color: "#334155",
+                            cursor: isUpdating ? "not-allowed" : "pointer",
+                          }}
+                        >
+                          Cancelar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleSaveEditKnowledge(chunk.id)}
+                          disabled={isUpdating || !editingChunkContent.trim()}
+                          style={{
+                            fontSize: "12px",
+                            fontWeight: 600,
+                            padding: "5px 12px",
+                            borderRadius: "8px",
+                            border: "none",
+                            backgroundColor:
+                              isUpdating || !editingChunkContent.trim()
+                                ? "#93c5fd"
+                                : "#2563eb",
+                            color: "#ffffff",
+                            cursor:
+                              isUpdating || !editingChunkContent.trim()
+                                ? "not-allowed"
+                                : "pointer",
+                          }}
+                        >
+                          {isUpdating ? "Guardando..." : "Guardar y vectorizar"}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div
+                    key={chunk.id}
                     style={{
-                      margin: 0,
-                      fontSize: "13px",
-                      lineHeight: 1.45,
-                      color: "#1e293b",
-                      whiteSpace: "pre-wrap",
+                      border: "1px solid #e2e8f0",
+                      borderRadius: "10px",
+                      padding: "10px 12px",
+                      backgroundColor: "#f8fafc",
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "flex-start",
+                      gap: "10px",
                     }}
                   >
-                    {chunk.content}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => void handleDeleteKnowledge(chunk.id)}
-                    disabled={deletingChunkId === chunk.id}
-                    style={{
-                      fontSize: "12px",
-                      padding: "5px 9px",
-                      borderRadius: "8px",
-                      border: "1px solid #fecaca",
-                      backgroundColor: "#fef2f2",
-                      color: "#b91c1c",
-                      cursor:
-                        deletingChunkId === chunk.id ? "wait" : "pointer",
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    {deletingChunkId === chunk.id ? "..." : "Borrar"}
-                  </button>
-                </div>
-              ))}
+                    <p
+                      style={{
+                        margin: 0,
+                        flex: 1,
+                        minWidth: 0,
+                        fontSize: "13px",
+                        lineHeight: 1.45,
+                        color: "#1e293b",
+                        whiteSpace: "pre-wrap",
+                        wordBreak: "break-word",
+                      }}
+                    >
+                      {chunk.content}
+                    </p>
+                    <div
+                      style={{
+                        display: "flex",
+                        gap: "6px",
+                        flexShrink: 0,
+                      }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleStartEditKnowledge(chunk)}
+                        disabled={isBusy}
+                        style={{
+                          fontSize: "12px",
+                          padding: "5px 9px",
+                          borderRadius: "8px",
+                          border: "1px solid #bfdbfe",
+                          backgroundColor: "#eff6ff",
+                          color: "#1d4ed8",
+                          cursor: isBusy ? "not-allowed" : "pointer",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        Editar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteKnowledge(chunk.id)}
+                        disabled={isBusy}
+                        style={{
+                          fontSize: "12px",
+                          padding: "5px 9px",
+                          borderRadius: "8px",
+                          border: "1px solid #fecaca",
+                          backgroundColor: "#fef2f2",
+                          color: "#b91c1c",
+                          cursor: isDeleting ? "wait" : isBusy ? "not-allowed" : "pointer",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {isDeleting ? "..." : "Borrar"}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </section>
         </div>
