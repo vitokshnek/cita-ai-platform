@@ -135,7 +135,7 @@ export default function AdminPage() {
   const [appointments, setAppointments] = useState<AppointmentItem[]>([]);
   const [agendaLoading, setAgendaLoading] = useState(false);
   const [agendaError, setAgendaError] = useState<string | null>(null);
-  const [showCancelled, setShowCancelled] = useState(false);
+  const [agendaTab, setAgendaTab] = useState<"confirmed" | "cancelled">("confirmed");
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [anonymizingId, setAnonymizingId] = useState<string | null>(null);
 
@@ -1234,9 +1234,11 @@ export default function AdminPage() {
   const confirmedCount = appointments.filter(
     (a) => a.status === "confirmed",
   ).length;
-  const visibleAppointments = showCancelled
-    ? appointments
-    : appointments.filter((a) => a.status === "confirmed");
+  const cancelledCount = appointments.filter(
+    (a) => a.status === "cancelled",
+  ).length;
+  const visibleAppointments = appointments.filter((a) => a.status === agendaTab);
+  const visibleCount = agendaTab === "confirmed" ? confirmedCount : cancelledCount;
 
   return (
     <main style={{ minHeight: "100vh", padding: "20px", boxSizing: "border-box" }}>
@@ -1406,10 +1408,10 @@ export default function AdminPage() {
             >
               <div>
                 <h2 style={{ margin: 0, fontSize: "16px", fontWeight: 700 }}>
-                  Agenda ({confirmedCount})
+                  Agenda ({visibleCount})
                 </h2>
                 <p style={{ margin: "2px 0 0", fontSize: "12px", color: "#64748b" }}>
-                  Citas confirmadas y canceladas
+                  {agendaTab === "confirmed" ? "Citas activas confirmadas" : "Citas canceladas"}
                 </p>
               </div>
               <div
@@ -1438,20 +1440,59 @@ export default function AdminPage() {
                 >
                   Nueva cita manual
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setShowCancelled((prev) => !prev)}
+                <div
+                  role="tablist"
+                  aria-label="Filtrar agenda por estado"
                   style={{
-                    fontSize: "12px",
-                    padding: "6px 10px",
+                    display: "inline-flex",
+                    padding: "2px",
                     borderRadius: "8px",
                     border: "1px solid #cbd5e1",
-                    backgroundColor: showCancelled ? "#e2e8f0" : "#ffffff",
-                    cursor: "pointer",
+                    backgroundColor: "#f1f5f9",
+                    gap: "2px",
                   }}
                 >
-                  {showCancelled ? "Solo activas" : "Ver canceladas"}
-                </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={agendaTab === "confirmed"}
+                    onClick={() => setAgendaTab("confirmed")}
+                    style={{
+                      fontSize: "12px",
+                      fontWeight: agendaTab === "confirmed" ? 600 : 500,
+                      padding: "4px 10px",
+                      borderRadius: "6px",
+                      border: "none",
+                      backgroundColor: agendaTab === "confirmed" ? "#ffffff" : "transparent",
+                      color: agendaTab === "confirmed" ? "#0f172a" : "#475569",
+                      boxShadow: agendaTab === "confirmed" ? "0 1px 2px rgba(15, 23, 42, 0.08)" : "none",
+                      cursor: "pointer",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    Activas ({confirmedCount})
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={agendaTab === "cancelled"}
+                    onClick={() => setAgendaTab("cancelled")}
+                    style={{
+                      fontSize: "12px",
+                      fontWeight: agendaTab === "cancelled" ? 600 : 500,
+                      padding: "4px 10px",
+                      borderRadius: "6px",
+                      border: "none",
+                      backgroundColor: agendaTab === "cancelled" ? "#ffffff" : "transparent",
+                      color: agendaTab === "cancelled" ? "#0f172a" : "#475569",
+                      boxShadow: agendaTab === "cancelled" ? "0 1px 2px rgba(15, 23, 42, 0.08)" : "none",
+                      cursor: "pointer",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    Canceladas ({cancelledCount})
+                  </button>
+                </div>
                 <button
                   type="button"
                   onClick={() => void loadAppointments(businessId)}
@@ -1497,7 +1538,7 @@ export default function AdminPage() {
 
               {!agendaLoading && visibleAppointments.length === 0 && (
                 <p style={{ fontSize: "13px", color: "#64748b", margin: "8px 0" }}>
-                  No hay citas en esta vista.
+                  {agendaTab === "confirmed" ? "No hay citas activas." : "No hay citas canceladas."}
                 </p>
               )}
 
