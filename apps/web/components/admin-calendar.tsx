@@ -482,21 +482,27 @@ export function AdminCalendarModal({
     setNotice(null);
 
     if (dayAction === "habitual") {
-      if (draftOverrides[selectedDate]) {
-        const existing = draftOverrides[selectedDate];
-        setDraftOverrides((prev) => {
-          const next = { ...prev };
-          delete next[selectedDate];
-          return next;
-        });
-        if (!existing.isNew) {
-          setDeletedOverrides((prev) => ({
-            ...prev,
-            [selectedDate]: { id: existing.id, overrideDate: selectedDate },
-          }));
-        }
+      const existing = draftOverrides[selectedDate];
+      if (!existing) {
+        setNotice(
+          `${selectedDate} ya sigue el horario habitual (no hay horario especial que quitar).`,
+        );
+        return;
       }
-      setNotice(`Borrador actualizado: ${selectedDate} vuelve al horario habitual.`);
+      setDraftOverrides((prev) => {
+        const next = { ...prev };
+        delete next[selectedDate];
+        return next;
+      });
+      if (!existing.isNew) {
+        setDeletedOverrides((prev) => ({
+          ...prev,
+          [selectedDate]: { id: existing.id, overrideDate: selectedDate },
+        }));
+      }
+      setNotice(
+        `Borrador actualizado: ${selectedDate} vuelve al horario habitual. Pulsa Guardar cambios.`,
+      );
       return;
     }
 
@@ -1235,11 +1241,8 @@ export function AdminCalendarModal({
             >
               {[
                 { bg: "#f0fdf4", border: "#86efac", label: "Laborable" },
-                { bg: "#f1f5f9", border: "#cbd5e1", label: "Descanso semanal" },
+                { bg: "#fee2e2", border: "#f87171", label: "No laborable" },
                 { bg: "#ffedd5", border: "#fb923c", label: "Festivo" },
-                { bg: "#fee2e2", border: "#f87171", label: "Bloqueo / Vacaciones" },
-                { bg: "#dbeafe", border: "#60a5fa", label: "Pausa parcial" },
-                { bg: "#ccfbf1", border: "#14b8a6", label: "Horario especial" },
               ].map((item) => (
                 <span
                   key={item.label}
@@ -1264,7 +1267,7 @@ export function AdminCalendarModal({
                     width: "8px",
                     height: "8px",
                     borderRadius: "999px",
-                    backgroundColor: "#d97706",
+                    backgroundColor: "#0f172a",
                     display: "inline-block",
                   }}
                 />
@@ -1394,7 +1397,7 @@ export function AdminCalendarModal({
                           let border = "#86efac";
                           let color = "#0f172a";
                           let tooltip = hab.closed
-                            ? `${iso}: Descanso semanal`
+                            ? `${iso}: No laborable (descanso semanal)`
                             : `${iso}: ${hab.open}\u2013${hab.close}`;
 
                           if (isPast) {
@@ -1402,8 +1405,9 @@ export function AdminCalendarModal({
                             border = "#e2e8f0";
                             color = "#94a3b8";
                           } else if (hasConflict) {
-                            bg = "#fef08a";
-                            border = "#dc2626";
+                            bg = "#fee2e2";
+                            border = "#f87171";
+                            color = "#991b1b";
                             tooltip = `${iso}: CONFLICTO (bloqueo completo + apertura especial)`;
                           } else if (fullBlocks.length > 0) {
                             const hasHoliday = fullBlocks.some((b) =>
@@ -1420,25 +1424,25 @@ export function AdminCalendarModal({
                               color = "#991b1b";
                               tooltip = `${iso}: Cerrado (${ov.reason || "excepci\u00f3n"})`;
                             } else if (partialBlocks.length > 0) {
-                              bg = "#dbeafe";
-                              border = "#14b8a6";
-                              color = "#1e3a8a";
-                              tooltip = `${iso}: Especial ${ov.openTime}\u2013${ov.closeTime} + pausa`;
+                              bg = "#f0fdf4";
+                              border = "#86efac";
+                              color = "#0f172a";
+                              tooltip = `${iso}: Especial ${ov.openTime}\u2013${ov.closeTime} + pausa (${partialBlocks.map((b) => `${b.startTime}\u2013${b.endTime}`).join(", ")})`;
                             } else {
-                              bg = "#ccfbf1";
-                              border = "#14b8a6";
-                              color = "#115e59";
+                              bg = "#f0fdf4";
+                              border = "#86efac";
+                              color = "#0f172a";
                               tooltip = `${iso}: Especial ${ov.openTime}\u2013${ov.closeTime}${ov.reason ? ` (${ov.reason})` : ""}`;
                             }
                           } else if (hab.closed) {
-                            bg = "#f1f5f9";
-                            border = "#cbd5e1";
-                            color = "#64748b";
+                            bg = "#fee2e2";
+                            border = "#f87171";
+                            color = "#991b1b";
                           } else if (partialBlocks.length > 0) {
-                            bg = "#dbeafe";
-                            border = "#60a5fa";
-                            color = "#1e3a8a";
-                            tooltip = `${iso}: Pausa ${partialBlocks.map((b) => `${b.startTime}\u2013${b.endTime}`).join(", ")}`;
+                            bg = "#f0fdf4";
+                            border = "#86efac";
+                            color = "#0f172a";
+                            tooltip = `${iso}: ${hab.open}\u2013${hab.close} | Pausa ${partialBlocks.map((b) => `${b.startTime}\u2013${b.endTime}`).join(", ")}`;
                           }
 
                           if (apptCount > 0) {
@@ -1482,7 +1486,7 @@ export function AdminCalendarModal({
                                     width: "5px",
                                     height: "5px",
                                     borderRadius: "999px",
-                                    backgroundColor: "#d97706",
+                                    backgroundColor: "#0f172a",
                                   }}
                                 />
                               )}
@@ -1577,8 +1581,10 @@ export function AdminCalendarModal({
                 <option value="override">
                   Abrir o cambiar horario de este d&iacute;a
                 </option>
-                <option value="habitual">
-                  Quitar horario especial (usar habitual)
+                <option value="habitual" disabled={!selectedDayOverride}>
+                  {selectedDayOverride
+                    ? "Quitar horario especial (usar habitual)"
+                    : "Quitar horario especial (sin horario especial)"}
                 </option>
               </select>
 
@@ -1717,6 +1723,7 @@ export function AdminCalendarModal({
 
               <button
                 type="button"
+                disabled={dayAction === "habitual" && !selectedDayOverride}
                 onClick={handleApplyDayForm}
                 style={{
                   fontSize: "12px",
@@ -1724,14 +1731,25 @@ export function AdminCalendarModal({
                   padding: "7px 10px",
                   borderRadius: "8px",
                   border: "none",
-                  backgroundColor: "#0f172a",
-                  color: "#ffffff",
-                  cursor: "pointer",
+                  backgroundColor:
+                    dayAction === "habitual" && !selectedDayOverride
+                      ? "#cbd5e1"
+                      : "#0f172a",
+                  color:
+                    dayAction === "habitual" && !selectedDayOverride
+                      ? "#475569"
+                      : "#ffffff",
+                  cursor:
+                    dayAction === "habitual" && !selectedDayOverride
+                      ? "not-allowed"
+                      : "pointer",
                 }}
               >
                 {editingBlockKey
                   ? "Actualizar bloqueo en borrador"
-                  : "Aplicar al borrador"}
+                  : dayAction === "habitual" && !selectedDayOverride
+                    ? "Ya usa el horario habitual"
+                    : "Aplicar al borrador"}
               </button>
 
               {selectedDayBlocks.length > 0 && (

@@ -26,3 +26,5 @@ create index if not exists idx_schedule_overrides_business_date
   on public.schedule_overrides (business_id, override_date);
 
 alter table public.schedule_overrides enable row level security;
+
+grant select, insert, update, delete on table public.schedule_overrides to service_role;
