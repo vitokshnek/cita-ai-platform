@@ -397,6 +397,16 @@ export async function PATCH(request: Request) {
     .select("id, starts_at, ends_at, reason")
     .maybeSingle();
 
+  if (updateError?.code === "23505") {
+    return Response.json(
+      {
+        ok: false,
+        error: "Ya existe un bloqueo id\u00e9ntico para esa fecha y motivo.",
+      },
+      { status: 409 },
+    );
+  }
+
   if (updateError) {
     console.error("[/api/schedule-blocks] PATCH error:", updateError);
     return Response.json(

@@ -353,6 +353,7 @@ Reservas:
   - Si limitReached es false, indica que puede elegir en la tarjeta que ha aparecido debajo (a\u00f1adir esta nueva cita o reprogramar una existente) o responder por texto. Si existingCount es 2 o m\u00e1s, no digas "ambas": di "a\u00f1adir esta cita" o "mantener todas".
   - Si limitReached es true, explica que ya alcanz\u00f3 el m\u00e1ximo de ${MAX_ACTIVE_APPOINTMENTS_PER_PHONE} citas activas y ofrece reprogramar una de las existentes pulsando su bot\u00f3n en la tarjeta o cancelar alguna primero. NO reintentes create_appointment con allowDuplicate: true y NO digas que ya la reprogramaste.
   - Si el cliente elige reprogramar una existente, usa reschedule_appointment con customerPhone, currentDate, currentTime, newDate, newTime (y newServiceId si el servicio propuesto es distinto al de la cita existente).
+- Si create_appointment devuelve code: "summary_confirmation_required", NO llames a request_phone_verification ni uses verbos en pasado: muestra ahora el resumen completo con las 5 l\u00edneas (**Servicio:**, **Fecha:** YYYY-MM-DD, **Hora:** HH:mm, **Nombre:** y **Tel\u00e9fono:**) y termina preguntando "\u00bfConfirmas esta cita?".
 - Si create_appointment devuelve ok: false junto con availableSlots, explica brevemente que esa hora no est\u00e1 disponible y ofrece \u00fanicamente horas exactas de availableSlots.
 - Si create_appointment devuelve code: "invalid_phone", explica brevemente que el tel\u00e9fono no parece v\u00e1lido y pide al cliente un n\u00famero real de contacto (por ejemplo, 9 d\u00edgitos o formato internacional con +).
 - Si create_appointment devuelve code: "invalid_email", explica brevemente que el email no parece v\u00e1lido y pregunta si prefiere corregirlo o reservar sin email.
@@ -2020,6 +2021,162 @@ function formatWorkingHours(workingHours: unknown): string {
   return lines.length > 0 ? lines.join("\n") : JSON.stringify(workingHours);
 }
 
+const SPANISH_MONTHS = [
+  "enero",
+  "febrero",
+  "marzo",
+  "abril",
+  "mayo",
+  "junio",
+  "julio",
+  "agosto",
+  "septiembre",
+  "octubre",
+  "noviembre",
+  "diciembre",
+] as const;
+
+const COMPLETED_APPT_MSG_RE =
+  /(?:tu|la)\s+cita\s+(?:adicional\s+)?ha\s+sido\s+(?:reservada|confirmada|reprogramada|cancelada)|si\s+m[a\u00e1]s\s+adelante\s+necesitas\s+consultar/i;
+
+const VERIFICATION_MSG_RE =
+  /llamada\s+perdida|c[o\u00f3]digo\s+qr|he\s+iniciado\s+la\s+verificaci[o\u00f3]n|se\s+ha\s+creado\s+una\s+verificaci[o\u00f3]n|tarjeta\s+de\s+verificaci[o\u00f3]n|caduca\s+en\s+5\s+minutos/i;
+
+const SUMMARY_CONFIRM_PROMPT_RE =
+  /confirmas|deseas\s+confirmar|quieres\s+confirmar|confirmar\s+(?:esta|la)\s+(?:cita|reserva)|resumen\s+de\s+(?:la\s+)?(?:reserva|cita)|datos\s+(?:son\s+)?correctos|todo\s+correcto\s*\?/i;
+
+const DUPLICATE_PROMPT_RE =
+  /ya\s+tienes?\s+(?:una|\d+|varias)|citas?\s+(?:confirmadas?\s+pr[o\u00f3]ximas?|existentes?)|mantener\s+(?:ambas|todas)|a[n\u00f1]adir\s+(?:esta|otra)\s+cita|reprogramar\s+(?:una|la)\s+(?:existente|cita)|segunda\s+cita/i;
+
+function normalizeForMatch(value: string): string {
+  return value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function matchesDateInText(text: string, isoDate: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
+  if (!match) return false;
+  const [, year, month, day] = match;
+  const dayNum = Number(day);
+  const monthNum = Number(month);
+  if (monthNum < 1 || monthNum > 12) return false;
+
+  if (new RegExp(`(?<!\\d)${year}-${month}-${day}(?!\\d)`).test(text)) {
+    return true;
+  }
+
+  const dayPattern = dayNum < 10 ? `0?${dayNum}` : String(dayNum);
+  const monthPattern = monthNum < 10 ? `0?${monthNum}` : String(monthNum);
+  if (
+    new RegExp(`(?<!\\d)${dayPattern}[/\\-.]${monthPattern}[/\\-.]${year}(?!\\d)`).test(
+      text,
+    )
+  ) {
+    return true;
+  }
+
+  const monthName = SPANISH_MONTHS[monthNum - 1];
+  const normalized = normalizeForMatch(text);
+  return new RegExp(`(?<!\\d)${dayPattern}\\s+de\\s+${monthName}\\b`).test(
+    normalized,
+  );
+}
+
+function matchesTimeInText(text: string, hhmm: string): boolean {
+  const match = /^(\d{2}):(\d{2})$/.exec(hhmm);
+  if (!match) return false;
+  const hourNum = Number(match[1]);
+  const minute = match[2];
+  const hourPattern = hourNum < 10 ? `0?${hourNum}` : String(hourNum);
+  return new RegExp(`(?<!\\d)${hourPattern}:${minute}(?!\\d)`).test(text);
+}
+
+function matchesPhoneInText(text: string, normalizedPhone: string): boolean {
+  const targetDigits = normalizedPhone.replace(/\D/g, "");
+  if (targetDigits.length < 6) return false;
+  const candidates = [targetDigits];
+  if (targetDigits.length > 9) {
+    candidates.push(targetDigits.slice(-9));
+  }
+  return candidates.some((digits) => {
+    const pattern = new RegExp(
+      `(?<!\\d)${digits.split("").join("[\\s.\\-()]*")}(?!\\d)`,
+    );
+    return pattern.test(text);
+  });
+}
+
+function matchesCustomerNameInText(
+  text: string,
+  customerName: string,
+): boolean {
+  const normalizedText = normalizeForMatch(text);
+  const tokens = normalizeForMatch(customerName)
+    .split(/[^a-z0-9]+/)
+    .filter((token) => token.length >= 2);
+  if (tokens.length === 0) return true;
+  return tokens.every((token) =>
+    new RegExp(`(?<![a-z0-9])${token}(?![a-z0-9])`).test(normalizedText),
+  );
+}
+
+function hasReservationSummaryConfirmation(
+  messages: Array<TextableMessage & { role: string }>,
+  input: {
+    date: string;
+    time: string;
+    phoneNormalized: string;
+    customerName: string;
+    allowDuplicate?: boolean;
+  },
+): boolean {
+  let seenAssistantAfterUserTurn = 0;
+
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i];
+    if (msg.role !== "assistant") continue;
+
+    const text = extractMessageText(msg);
+    if (!text) continue;
+
+    if (VERIFICATION_MSG_RE.test(text)) {
+      continue;
+    }
+
+    if (COMPLETED_APPT_MSG_RE.test(text)) {
+      return false;
+    }
+
+    const hasSlot =
+      matchesDateInText(text, input.date) &&
+      matchesTimeInText(text, input.time);
+
+    if (input.allowDuplicate && hasSlot && DUPLICATE_PROMPT_RE.test(text)) {
+      return true;
+    }
+
+    if (
+      hasSlot &&
+      matchesPhoneInText(text, input.phoneNormalized) &&
+      matchesCustomerNameInText(text, input.customerName) &&
+      SUMMARY_CONFIRM_PROMPT_RE.test(text)
+    ) {
+      return true;
+    }
+
+    seenAssistantAfterUserTurn += 1;
+    if (seenAssistantAfterUserTurn >= 3) {
+      return false;
+    }
+  }
+
+  return false;
+}
+
 function formatServices(services: ServiceSummary[]): string {
   if (services.length === 0) {
     return "No hay servicios activos configurados en la tabla services.";
@@ -2027,7 +2184,7 @@ function formatServices(services: ServiceSummary[]): string {
 
   return services
     .map((service) => {
-      const price = Number(service.price_eur).toFixed(2);
+      const price = Number(service.price_eur).toFixed(2).replace(".", ",");
       const desc = service.description?.trim()
         ? ` | detalle: ${service.description.trim()}`
         : "";
