@@ -204,6 +204,44 @@ export async function POST(request: Request) {
     console.error("[/api/schedule-blocks] conflicts check error:", conflictError);
   }
 
+  const normalizedReason = cleanReason ?? "";
+  const findExistingBlock = async () => {
+    const base = () =>
+      supabase
+        .from("schedule_blocks")
+        .select("id, starts_at, ends_at, reason")
+        .eq("business_id", businessId)
+        .eq("starts_at", startsAtIso)
+        .eq("ends_at", endsAtIso);
+
+    if (normalizedReason === "") {
+      const byNull = await base().is("reason", null).limit(1).maybeSingle();
+      if (byNull.data || byNull.error) return byNull;
+      return base().eq("reason", "").limit(1).maybeSingle();
+    }
+    return base().eq("reason", normalizedReason).limit(1).maybeSingle();
+  };
+
+  const { data: existingBefore, error: existingBeforeError } =
+    await findExistingBlock();
+  if (existingBeforeError) {
+    console.error(
+      "[/api/schedule-blocks] duplicate check error:",
+      existingBeforeError,
+    );
+  }
+  if (existingBefore) {
+    return Response.json(
+      {
+        ok: true,
+        block: formatScheduleBlock(existingBefore, timeZone),
+        conflictingAppointmentsCount: conflicts?.length ?? 0,
+        deduplicated: true,
+      },
+      { status: 200 },
+    );
+  }
+
   const { data: created, error: insertError } = await supabase
     .from("schedule_blocks")
     .insert({
@@ -214,6 +252,21 @@ export async function POST(request: Request) {
     })
     .select("id, starts_at, ends_at, reason")
     .single();
+
+  if (insertError?.code === "23505") {
+    const { data: existingAfter } = await findExistingBlock();
+    if (existingAfter) {
+      return Response.json(
+        {
+          ok: true,
+          block: formatScheduleBlock(existingAfter, timeZone),
+          conflictingAppointmentsCount: conflicts?.length ?? 0,
+          deduplicated: true,
+        },
+        { status: 200 },
+      );
+    }
+  }
 
   if (insertError || !created) {
     console.error("[/api/schedule-blocks] POST error:", insertError);

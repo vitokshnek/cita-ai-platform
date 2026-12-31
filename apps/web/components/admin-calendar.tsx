@@ -687,12 +687,18 @@ export function AdminCalendarModal({
     let added = 0;
     let skipped = 0;
     const toAdd: DraftBlock[] = [];
+    const addedDates = new Set<string>();
     for (const h of filteredHolidays) {
       if (!selectedHolidayDates[h.date]) continue;
-      if (h.date < todayIso || hasFullDayBlockCovering(h.date)) {
+      if (
+        h.date < todayIso ||
+        hasFullDayBlockCovering(h.date) ||
+        addedDates.has(h.date)
+      ) {
         skipped += 1;
         continue;
       }
+      addedDates.add(h.date);
       toAdd.push({
         key: makeTempKey(),
         startDate: h.date,
