@@ -15,6 +15,7 @@ import {
 import { createAdminClient } from "@/lib/supabase";
 
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
 const businessIdSchema = z.string().uuid();
 const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
@@ -206,13 +207,16 @@ export async function GET(request: Request) {
     };
   });
 
-  return Response.json({
-    ok: true,
-    businessName,
-    timeZone,
-    services: formattedServices,
-    appointments: formatted,
-  });
+  return Response.json(
+    {
+      ok: true,
+      businessName,
+      timeZone,
+      services: formattedServices,
+      appointments: formatted,
+    },
+    { headers: { "Cache-Control": "no-store" } },
+  );
 }
 
 export async function POST(request: Request) {

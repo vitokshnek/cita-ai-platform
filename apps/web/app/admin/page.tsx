@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import {
   AdminCatalogConfig,
   AdminSyncedKnowledge,
@@ -187,6 +187,10 @@ export default function AdminPage() {
   const [editingChunkContent, setEditingChunkContent] = useState("");
   const [updatingChunkId, setUpdatingChunkId] = useState<string | null>(null);
   const [catalogRefreshKey, setCatalogRefreshKey] = useState(0);
+  const agendaInFlightRef = useRef(false);
+  const agendaReqSeqRef = useRef(0);
+  const lastAgendaFetchAtRef = useRef(0);
+  const lastAgendaSignatureRef = useRef<string | null>(null);
 
   const clearManualState = useCallback(() => {
     setIsManualOpen(false);
@@ -257,6 +261,11 @@ export default function AdminPage() {
   }, [checkSession]);
 
   const handleUnauthorized = useCallback(() => {
+    agendaReqSeqRef.current += 1;
+    agendaInFlightRef.current = false;
+    lastAgendaSignatureRef.current = null;
+    lastAgendaFetchAtRef.current = 0;
+    setAgendaLoading(false);
     setAppointments([]);
     setServices([]);
     setChunks([]);
@@ -268,12 +277,22 @@ export default function AdminPage() {
   }, [clearManualState, clearEditState]);
 
   const loadAppointments = useCallback(
-    async (idToLoad: string) => {
+    async (idToLoad: string, options?: { silent?: boolean }) => {
       const trimmed = idToLoad.trim();
       if (!UUID_REGEX.test(trimmed)) return;
 
-      setAgendaLoading(true);
-      setAgendaError(null);
+      const silent = options?.silent === true;
+      if (silent && agendaInFlightRef.current) return;
+
+      const reqSeq = agendaReqSeqRef.current + 1;
+      agendaReqSeqRef.current = reqSeq;
+      agendaInFlightRef.current = true;
+      lastAgendaFetchAtRef.current = Date.now();
+
+      if (!silent) {
+        setAgendaLoading(true);
+        setAgendaError(null);
+      }
       try {
         const res = await fetch(
           `/api/appointments?businessId=${encodeURIComponent(trimmed)}`,
@@ -300,20 +319,46 @@ export default function AdminPage() {
           );
         }
 
-        if (data.businessName) setBusinessName(data.businessName);
-        if (typeof data.timeZone === "string" && data.timeZone.trim()) {
-          setBusinessTimeZone(data.timeZone.trim());
-        } else {
-          setBusinessTimeZone(DEFAULT_TIME_ZONE);
+        if (reqSeq !== agendaReqSeqRef.current) return;
+        setAgendaError(null);
+
+        const nextBusinessName = data.businessName || "";
+        const nextTimeZone =
+          typeof data.timeZone === "string" && data.timeZone.trim()
+            ? data.timeZone.trim()
+            : DEFAULT_TIME_ZONE;
+        const nextServices = Array.isArray(data.services) ? data.services : [];
+        const nextAppointments = data.appointments ?? [];
+        const nextSignature = JSON.stringify({
+          businessId: trimmed,
+          businessName: nextBusinessName,
+          timeZone: nextTimeZone,
+          services: nextServices,
+          appointments: nextAppointments,
+        });
+
+        if (silent && lastAgendaSignatureRef.current === nextSignature) {
+          return;
         }
-        setServices(Array.isArray(data.services) ? data.services : []);
-        setAppointments(data.appointments ?? []);
+
+        lastAgendaSignatureRef.current = nextSignature;
+        if (nextBusinessName) setBusinessName(nextBusinessName);
+        setBusinessTimeZone(nextTimeZone);
+        setServices(nextServices);
+        setAppointments(nextAppointments);
       } catch (err) {
-        setAgendaError(
-          err instanceof Error ? err.message : "No se pudo cargar la agenda.",
-        );
+        if (!silent && reqSeq === agendaReqSeqRef.current) {
+          setAgendaError(
+            err instanceof Error ? err.message : "No se pudo cargar la agenda.",
+          );
+        }
       } finally {
-        setAgendaLoading(false);
+        if (reqSeq === agendaReqSeqRef.current) {
+          agendaInFlightRef.current = false;
+          if (!silent) {
+            setAgendaLoading(false);
+          }
+        }
       }
     },
     [handleUnauthorized],
@@ -368,6 +413,38 @@ export default function AdminPage() {
     void loadAppointments(businessId);
     void loadKnowledge(businessId);
   }, [authState, businessId, loadAppointments, loadKnowledge]);
+
+  useEffect(() => {
+    if (authState !== "authenticated") return;
+    const trimmed = businessId.trim();
+    if (!UUID_REGEX.test(trimmed)) return;
+
+    const AGENDA_POLL_INTERVAL_MS = 30_000;
+    const AGENDA_RESUME_THROTTLE_MS = 3_000;
+
+    const pollIfVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      void loadAppointments(trimmed, { silent: true });
+    };
+
+    const pollOnResume = () => {
+      if (document.visibilityState !== "visible") return;
+      if (Date.now() - lastAgendaFetchAtRef.current < AGENDA_RESUME_THROTTLE_MS) {
+        return;
+      }
+      void loadAppointments(trimmed, { silent: true });
+    };
+
+    const timer = window.setInterval(pollIfVisible, AGENDA_POLL_INTERVAL_MS);
+    document.addEventListener("visibilitychange", pollOnResume);
+    window.addEventListener("focus", pollOnResume);
+
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", pollOnResume);
+      window.removeEventListener("focus", pollOnResume);
+    };
+  }, [authState, businessId, loadAppointments]);
 
   useEffect(() => {
     if (!isManualOpen) return;
