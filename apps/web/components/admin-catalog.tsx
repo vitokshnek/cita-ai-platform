@@ -2,6 +2,7 @@
 
 import { WEEKDAYS, type Weekday } from "@cita/shared";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { AdminCalendarModal } from "@/components/admin-calendar";
 
 export type CatalogServiceItem = {
   id: string;
@@ -121,6 +122,7 @@ export function AdminSyncedKnowledge({
     null,
   );
   const [timeZone, setTimeZone] = useState("Europe/Madrid");
+  const [upcomingItems, setUpcomingItems] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState(false);
@@ -132,7 +134,7 @@ export function AdminSyncedKnowledge({
     setLoading(true);
     setError(null);
     try {
-      const [svcRes, cfgRes] = await Promise.all([
+      const [svcRes, cfgRes, blkRes, ovRes] = await Promise.all([
         fetch(`/api/services?businessId=${encodeURIComponent(trimmed)}`, {
           cache: "no-store",
         }),
@@ -140,9 +142,22 @@ export function AdminSyncedKnowledge({
           `/api/business-settings?businessId=${encodeURIComponent(trimmed)}`,
           { cache: "no-store" },
         ),
+        fetch(
+          `/api/schedule-blocks?businessId=${encodeURIComponent(trimmed)}`,
+          { cache: "no-store" },
+        ),
+        fetch(
+          `/api/schedule-overrides?businessId=${encodeURIComponent(trimmed)}`,
+          { cache: "no-store" },
+        ),
       ]);
 
-      if (svcRes.status === 401 || cfgRes.status === 401) {
+      if (
+        svcRes.status === 401 ||
+        cfgRes.status === 401 ||
+        blkRes.status === 401 ||
+        ovRes.status === 401
+      ) {
         onUnauthorized();
         return;
       }
@@ -167,6 +182,48 @@ export function AdminSyncedKnowledge({
           cfgData?.error || "No se pudo cargar el horario del negocio.",
         );
       }
+
+      const summary: string[] = [];
+      if (blkRes.ok) {
+        const blkData = (await blkRes.json().catch(() => null)) as {
+          blocks?: Array<{
+            startDate: string;
+            endDate: string;
+            isAllDay: boolean;
+            startTime: string;
+            endTime: string;
+            reason: string | null;
+          }>;
+        } | null;
+        for (const b of blkData?.blocks ?? []) {
+          const range = b.isAllDay
+            ? b.startDate === b.endDate
+              ? b.startDate
+              : `${b.startDate}\u2013${b.endDate}`
+            : `${b.startDate} ${b.startTime}\u2013${b.endTime}`;
+          summary.push(`${range}: ${b.reason || "Cerrado"}`);
+        }
+      }
+      if (ovRes.ok) {
+        const ovData = (await ovRes.json().catch(() => null)) as {
+          overrides?: Array<{
+            overrideDate: string;
+            isClosed: boolean;
+            openTime: string | null;
+            closeTime: string | null;
+            reason: string | null;
+          }>;
+        } | null;
+        for (const ov of ovData?.overrides ?? []) {
+          summary.push(
+            ov.isClosed
+              ? `${ov.overrideDate}: Cerrado${ov.reason ? ` (${ov.reason})` : ""}`
+              : `${ov.overrideDate}: Especial ${ov.openTime}\u2013${ov.closeTime}${ov.reason ? ` (${ov.reason})` : ""}`,
+          );
+        }
+      }
+      summary.sort();
+      setUpcomingItems(summary);
 
       setServices(Array.isArray(svcData.services) ? svcData.services : []);
       setWorkingHours(cfgData.workingHours ?? createClosedWeek());
@@ -286,6 +343,25 @@ export function AdminSyncedKnowledge({
             {loading && !workingHours
               ? "Cargando..."
               : summarizeWorkingHours(workingHours)}
+            {upcomingItems.length > 0 && (
+              <div
+                style={{
+                  marginTop: "6px",
+                  paddingTop: "6px",
+                  borderTop: "1px solid #e2e8f0",
+                  fontSize: "11px",
+                  color: "#475569",
+                }}
+              >
+                <strong style={{ color: "#0f172a" }}>
+                  Calendario especial ({upcomingItems.length}):
+                </strong>{" "}
+                {upcomingItems.slice(0, 4).join(" \u00b7 ")}
+                {upcomingItems.length > 4
+                  ? ` \u00b7 +${upcomingItems.length - 4} m\u00e1s`
+                  : ""}
+              </div>
+            )}
           </div>
 
           <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
@@ -427,6 +503,8 @@ export function AdminCatalogConfig({
   const [editDraft, setEditDraft] = useState<ServiceDraft>(EMPTY_DRAFT);
   const [busyServiceId, setBusyServiceId] = useState<string | null>(null);
   const [savingHours, setSavingHours] = useState(false);
+  const [showCalendar, setShowCalendar] = useState(false);
+  const [calendarCount, setCalendarCount] = useState<number>(0);
 
   const loadAll = useCallback(async () => {
     const trimmed = businessId.trim();
@@ -436,12 +514,20 @@ export function AdminCatalogConfig({
     setServiceError(null);
     setHoursError(null);
     try {
-      const [svcRes, cfgRes] = await Promise.all([
+      const [svcRes, cfgRes, blkRes, ovRes] = await Promise.all([
         fetch(`/api/services?businessId=${encodeURIComponent(trimmed)}`, {
           cache: "no-store",
         }),
         fetch(
           `/api/business-settings?businessId=${encodeURIComponent(trimmed)}`,
+          { cache: "no-store" },
+        ),
+        fetch(
+          `/api/schedule-blocks?businessId=${encodeURIComponent(trimmed)}`,
+          { cache: "no-store" },
+        ),
+        fetch(
+          `/api/schedule-overrides?businessId=${encodeURIComponent(trimmed)}`,
           { cache: "no-store" },
         ),
       ]);
@@ -470,6 +556,24 @@ export function AdminCatalogConfig({
         throw new Error(cfgData?.error || "No se pudo cargar el horario.");
       }
 
+      let totalEvents = 0;
+      if (blkRes.ok) {
+        const blkJson = (await blkRes.json().catch(() => null)) as {
+          blocks?: unknown[];
+        } | null;
+        totalEvents += Array.isArray(blkJson?.blocks)
+          ? blkJson.blocks.length
+          : 0;
+      }
+      if (ovRes.ok) {
+        const ovJson = (await ovRes.json().catch(() => null)) as {
+          overrides?: unknown[];
+        } | null;
+        totalEvents += Array.isArray(ovJson?.overrides)
+          ? ovJson.overrides.length
+          : 0;
+      }
+      setCalendarCount(totalEvents);
       setServices(Array.isArray(svcData.services) ? svcData.services : []);
       setWorkingHours(cfgData.workingHours ?? createClosedWeek());
       if (cfgData.timeZone) setTimeZone(cfgData.timeZone);
@@ -1285,28 +1389,48 @@ export function AdminCatalogConfig({
         >
           <div>
             <div style={{ fontSize: "14px", fontWeight: 700, color: "#0f172a" }}>
-              Horario semanal ({timeZone})
+              Horario semanal ({timeZone}) y calendario
             </div>
             <div style={{ fontSize: "11px", color: "#64748b" }}>
               Controla los huecos reales disponibles en la agenda y el chat IA
             </div>
           </div>
-          <button
-            type="submit"
-            disabled={savingHours}
-            style={{
-              fontSize: "12px",
-              fontWeight: 600,
-              padding: "6px 12px",
-              borderRadius: "8px",
-              border: "none",
-              backgroundColor: savingHours ? "#93c5fd" : "#2563eb",
-              color: "#ffffff",
-              cursor: savingHours ? "wait" : "pointer",
-            }}
-          >
-            {savingHours ? "Guardando..." : "Guardar horario"}
-          </button>
+          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+            <button
+              type="button"
+              onClick={() => setShowCalendar(true)}
+              style={{
+                fontSize: "12px",
+                fontWeight: 600,
+                padding: "6px 12px",
+                borderRadius: "8px",
+                border: "none",
+                backgroundColor: "#2563eb",
+                color: "#ffffff",
+                cursor: "pointer",
+              }}
+            >
+              {calendarCount > 0
+                ? `Calendario (${calendarCount})`
+                : "Calendario"}
+            </button>
+            <button
+              type="submit"
+              disabled={savingHours}
+              style={{
+                fontSize: "12px",
+                fontWeight: 600,
+                padding: "6px 12px",
+                borderRadius: "8px",
+                border: "none",
+                backgroundColor: savingHours ? "#93c5fd" : "#2563eb",
+                color: "#ffffff",
+                cursor: savingHours ? "wait" : "pointer",
+              }}
+            >
+              {savingHours ? "Guardando..." : "Guardar horario"}
+            </button>
+          </div>
         </div>
 
         {hoursError && (
@@ -1419,6 +1543,18 @@ export function AdminCatalogConfig({
           })}
         </div>
       </form>
+      <AdminCalendarModal
+        businessId={businessId}
+        timeZone={timeZone}
+        workingHours={workingHours}
+        open={showCalendar}
+        onClose={() => setShowCalendar(false)}
+        onSaved={() => {
+          void loadAll();
+          onCatalogChanged();
+        }}
+        onUnauthorized={onUnauthorized}
+      />
     </div>
   );
 }

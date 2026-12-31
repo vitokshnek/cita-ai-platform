@@ -8,6 +8,13 @@ export type BusyInterval = {
   endsAt: string;
 };
 
+export type DayScheduleOverride = {
+  isClosed: boolean;
+  openTime: string | null;
+  closeTime: string | null;
+  reason: string | null;
+};
+
 export type AvailableSlot = {
   startsAt: string;
   endsAt: string;
@@ -93,34 +100,63 @@ export function listAvailableSlots(input: {
   workingHours: unknown;
   durationMinutes: number;
   busy: BusyInterval[];
+  dayOverride?: DayScheduleOverride | null;
   now?: Date;
 }) {
   const now = input.now ?? new Date();
   const todayDate = calendarDateInTimeZone(now, input.timeZone);
   if (input.date < todayDate) return { slots: [] as AvailableSlot[], closedReason: "Esa fecha ya ha pasado.", isPastDate: true };
-  const parsed = workingHoursSchema.safeParse(input.workingHours);
-  if (!parsed.success) {
-    return { slots: [] as AvailableSlot[], closedReason: "El horario del negocio no es válido." };
+  let openMinutes: number | null = null;
+  let closeMinutes: number | null = null;
+
+  if (input.dayOverride) {
+    if (input.dayOverride.isClosed) {
+      const reason = input.dayOverride.reason?.trim();
+      return {
+        slots: [] as AvailableSlot[],
+        closedReason: reason
+          ? `Cerrado (${reason}).`
+          : "El negocio est\u00e1 cerrado ese d\u00eda.",
+      };
+    }
+    if (!input.dayOverride.openTime || !input.dayOverride.closeTime) {
+      return {
+        slots: [] as AvailableSlot[],
+        closedReason: "El horario especial de ese d\u00eda no es v\u00e1lido.",
+      };
+    }
+    openMinutes = toMinutes(input.dayOverride.openTime);
+    closeMinutes = toMinutes(input.dayOverride.closeTime);
+    if (openMinutes === null || closeMinutes === null || closeMinutes <= openMinutes) {
+      return {
+        slots: [] as AvailableSlot[],
+        closedReason: "El horario especial de ese d\u00eda no es v\u00e1lido.",
+      };
+    }
+  } else {
+    const parsed = workingHoursSchema.safeParse(input.workingHours);
+    if (!parsed.success) {
+      return { slots: [] as AvailableSlot[], closedReason: "El horario del negocio no es v\u00e1lido." };
+    }
+
+    const weekday = new Intl.DateTimeFormat("en-US", {
+      timeZone: input.timeZone,
+      weekday: "long",
+    })
+      .format(zonedDateTime(input.date, "12:00", input.timeZone))
+      .toLowerCase() as keyof WorkingHours;
+
+    const day = parsed.data[weekday];
+    if (!day || day.closed || !day.open || !day.close) {
+      return { slots: [] as AvailableSlot[], closedReason: "El negocio est\u00e1 cerrado ese d\u00eda." };
+    }
+
+    openMinutes = toMinutes(day.open);
+    closeMinutes = toMinutes(day.close);
+    if (openMinutes === null || closeMinutes === null || closeMinutes <= openMinutes) {
+      return { slots: [] as AvailableSlot[], closedReason: "El horario de ese d\u00eda no es v\u00e1lido." };
+    }
   }
-
-  const weekday = new Intl.DateTimeFormat("en-US", {
-    timeZone: input.timeZone,
-    weekday: "long",
-  })
-    .format(zonedDateTime(input.date, "12:00", input.timeZone))
-    .toLowerCase() as keyof WorkingHours;
-
-  const day = parsed.data[weekday];
-  if (!day || day.closed || !day.open || !day.close) {
-    return { slots: [] as AvailableSlot[], closedReason: "El negocio está cerrado ese día." };
-  }
-
-  const openMinutes = toMinutes(day.open);
-  const closeMinutes = toMinutes(day.close);
-  if (openMinutes === null || closeMinutes === null || closeMinutes <= openMinutes) {
-    return { slots: [] as AvailableSlot[], closedReason: "El horario de ese día no es válido." };
-  }
-
   const busy = input.busy.flatMap((interval) => {
     const start = new Date(interval.startsAt).getTime();
     const end = new Date(interval.endsAt).getTime();
@@ -224,6 +260,7 @@ export async function loadDayAvailability(
   const [
     { data: appointments, error: appointmentsError },
     { data: blocks, error: blocksError },
+    { data: overrideRow, error: overrideError },
   ] = await Promise.all([
     supabase
       .from("appointments")
@@ -238,12 +275,27 @@ export async function loadDayAvailability(
       .eq("business_id", input.businessId)
       .lt("starts_at", day.end)
       .gt("ends_at", day.start),
+    supabase
+      .from("schedule_overrides")
+      .select("is_closed, open_time, close_time, reason")
+      .eq("business_id", input.businessId)
+      .eq("override_date", input.date)
+      .maybeSingle(),
   ]);
 
-  if (appointmentsError || blocksError) {
+  if (overrideError && isMissingRelationError(overrideError)) {
+    console.error("[availability] schedule_overrides table missing:", overrideError);
+  }
+
+  if (
+    appointmentsError ||
+    blocksError ||
+    (overrideError && !isMissingRelationError(overrideError))
+  ) {
     console.error("[availability] loadDayAvailability busy error:", {
       appointmentsError,
       blocksError,
+      overrideError,
     });
     return {
       ok: false,
@@ -252,6 +304,15 @@ export async function loadDayAvailability(
     };
   }
 
+  const dayOverride: DayScheduleOverride | null =
+    !overrideError && overrideRow
+      ? {
+          isClosed: overrideRow.is_closed,
+          openTime: overrideRow.open_time,
+          closeTime: overrideRow.close_time,
+          reason: overrideRow.reason,
+        }
+      : null;
   const appointmentBusy: BusyInterval[] = (appointments ?? [])
     .filter((item) => item.id !== input.excludeAppointmentId)
     .map((item) => ({ startsAt: item.starts_at, endsAt: item.ends_at }));
@@ -267,6 +328,7 @@ export async function loadDayAvailability(
     workingHours: business.working_hours,
     durationMinutes: service.duration_minutes,
     busy: [...appointmentBusy, ...blockBusy],
+    dayOverride,
     now,
   });
 
@@ -279,6 +341,7 @@ export async function loadDayAvailability(
       workingHours: business.working_hours,
       durationMinutes: service.duration_minutes,
       busy: blockBusy,
+      dayOverride,
       now,
     });
 
@@ -327,23 +390,50 @@ export async function findNextAvailableDay(
   const endDateExclusive = addDaysIso(startDate, maxDaysAhead);
   const rangeStart = zonedDateTime(startDate, "00:00", timeZone).toISOString();
   const rangeEnd = zonedDateTime(endDateExclusive, "00:00", timeZone).toISOString();
-  const [{ data: appointments, error: appointmentsError }, { data: blocks, error: blocksError }] = await Promise.all([
+  const [
+    { data: appointments, error: appointmentsError },
+    { data: blocks, error: blocksError },
+    { data: overrideRows, error: overridesError },
+  ] = await Promise.all([
     supabase.from("appointments").select("id, starts_at, ends_at").eq("business_id", input.businessId).eq("status", "confirmed").lt("starts_at", rangeEnd).gt("ends_at", rangeStart),
     supabase.from("schedule_blocks").select("starts_at, ends_at").eq("business_id", input.businessId).lt("starts_at", rangeEnd).gt("ends_at", rangeStart),
+    supabase
+      .from("schedule_overrides")
+      .select("override_date, is_closed, open_time, close_time, reason")
+      .eq("business_id", input.businessId)
+      .gte("override_date", startDate)
+      .lt("override_date", endDateExclusive),
   ]);
-  if (appointmentsError || blocksError) return null;
-  const busy: BusyInterval[] = [
+  if (overridesError && isMissingRelationError(overridesError)) {
+    console.error("[availability] schedule_overrides table missing:", overridesError);
+  }
+  if (appointmentsError || blocksError || (overridesError && !isMissingRelationError(overridesError))) return null;
+  const overridesByDate = new Map<string, DayScheduleOverride>();
+  if (!overridesError) {
+    for (const row of overrideRows ?? []) {
+      overridesByDate.set(row.override_date, {
+        isClosed: row.is_closed,
+        openTime: row.open_time,
+        closeTime: row.close_time,
+        reason: row.reason,
+      });
+    }
+  }  const busy: BusyInterval[] = [
     ...(appointments ?? []).filter((item) => item.id !== input.excludeAppointmentId).map((item) => ({ startsAt: item.starts_at, endsAt: item.ends_at })),
     ...(blocks ?? []).map((item) => ({ startsAt: item.starts_at, endsAt: item.ends_at })),
   ];
   for (let offset = 0; offset < maxDaysAhead; offset += 1) {
     const candidateDate = addDaysIso(startDate, offset);
-    const availability = listAvailableSlots({ date: candidateDate, timeZone, workingHours: business.working_hours, durationMinutes: service.duration_minutes, busy, now });
+    const availability = listAvailableSlots({ date: candidateDate, timeZone, workingHours: business.working_hours, durationMinutes: service.duration_minutes, busy, dayOverride: overridesByDate.get(candidateDate) ?? null, now });
     if (availability.slots.length > 0) {
       return { date: candidateDate, weekday: weekdayLabelInTimeZone(candidateDate, timeZone), slots: availability.slots };
     }
   }
   return null;
+}
+
+function isMissingRelationError(error: { code?: string | null } | null | undefined): boolean {
+  return error?.code === "42P01" || error?.code === "PGRST205";
 }
 
 function timeZoneOffsetMs(instant: Date, timeZone: string) {

@@ -316,6 +316,80 @@ export type CreateScheduleBlockInput = z.infer<
   typeof createScheduleBlockInputSchema
 >;
 
+export const updateScheduleBlockInputSchema = z
+  .object({
+    businessId: uuidSchema,
+    blockId: uuidSchema,
+    startDate: isoDateSchema,
+    endDate: isoDateSchema.optional(),
+    allDay: z.boolean().default(true),
+    startTime: timeSchema.optional(),
+    endTime: timeSchema.optional(),
+    reason: z.string().trim().max(200).optional(),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.allDay) {
+      if (val.endDate && val.endDate < val.startDate) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["endDate"],
+          message: "La fecha de fin no puede ser anterior a la de inicio.",
+        });
+      }
+    } else {
+      if (!val.startTime || !val.endTime) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["startTime"],
+          message: "Indica hora de inicio y hora de fin para un bloqueo parcial.",
+        });
+      } else if (val.endTime <= val.startTime) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["endTime"],
+          message: "La hora de fin debe ser posterior a la de inicio.",
+        });
+      }
+    }
+  });
+
+export type UpdateScheduleBlockInput = z.infer<
+  typeof updateScheduleBlockInputSchema
+>;
+
+export const upsertScheduleOverrideInputSchema = z
+  .object({
+    businessId: uuidSchema,
+    overrideDate: isoDateSchema,
+    isClosed: z.boolean(),
+    openTime: timeSchema.optional(),
+    closeTime: timeSchema.optional(),
+    reason: z.string().trim().max(200).optional(),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (!val.isClosed) {
+      if (!val.openTime || !val.closeTime) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["openTime"],
+          message: "Indica hora de apertura y cierre para el d\u00eda especial.",
+        });
+      } else if (val.closeTime <= val.openTime) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["closeTime"],
+          message: "La hora de cierre debe ser posterior a la de apertura.",
+        });
+      }
+    }
+  });
+
+export type UpsertScheduleOverrideInput = z.infer<
+  typeof upsertScheduleOverrideInputSchema
+>;
+
 export const knowledgeInputSchema = z
   .object({
     businessId: uuidSchema,
@@ -445,6 +519,42 @@ export type Database = {
           status?: AppointmentStatus;
           notes?: string | null;
           created_at?: string;
+        };
+        Relationships: [];
+      };
+      schedule_overrides: {
+        Row: {
+          id: string;
+          business_id: string;
+          override_date: string;
+          is_closed: boolean;
+          open_time: string | null;
+          close_time: string | null;
+          reason: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          business_id: string;
+          override_date: string;
+          is_closed?: boolean;
+          open_time?: string | null;
+          close_time?: string | null;
+          reason?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          business_id?: string;
+          override_date?: string;
+          is_closed?: boolean;
+          open_time?: string | null;
+          close_time?: string | null;
+          reason?: string | null;
+          created_at?: string;
+          updated_at?: string;
         };
         Relationships: [];
       };

@@ -1,4 +1,7 @@
-import { createScheduleBlockInputSchema } from "@cita/shared";
+import {
+  createScheduleBlockInputSchema,
+  updateScheduleBlockInputSchema,
+} from "@cita/shared";
 import { z } from "zod";
 import { requireAdmin } from "@/lib/admin-auth";
 import {
@@ -86,7 +89,7 @@ export async function GET(request: Request) {
       .eq("business_id", businessId)
       .gte("ends_at", new Date().toISOString())
       .order("starts_at", { ascending: true })
-      .limit(100),
+      .limit(500),
   ]);
 
   if (businessError || blocksError) {
@@ -228,6 +231,139 @@ export async function POST(request: Request) {
     },
     { status: 201 },
   );
+}
+
+export async function PATCH(request: Request) {
+  const unauthorized = requireAdmin(request);
+  if (unauthorized) return unauthorized;
+
+  const parsed = updateScheduleBlockInputSchema.safeParse(
+    await request.json().catch(() => null),
+  );
+  if (!parsed.success) {
+    const firstIssue = parsed.error.issues[0]?.message;
+    return Response.json(
+      {
+        ok: false,
+        error: firstIssue ?? "Datos inv\u00e1lidos para actualizar el bloqueo.",
+      },
+      { status: 400 },
+    );
+  }
+
+  const {
+    businessId,
+    blockId,
+    startDate,
+    endDate,
+    allDay,
+    startTime,
+    endTime,
+    reason,
+  } = parsed.data;
+
+  let supabase;
+  try {
+    supabase = createAdminClient();
+  } catch (error) {
+    console.error("[/api/schedule-blocks] createAdminClient error:", error);
+    return Response.json(
+      { ok: false, error: "Error de configuraci\u00f3n de Supabase." },
+      { status: 500 },
+    );
+  }
+
+  const { data: business, error: businessError } = await supabase
+    .from("businesses")
+    .select("timezone")
+    .eq("id", businessId)
+    .maybeSingle();
+
+  if (businessError) {
+    console.error("[/api/schedule-blocks] PATCH business lookup error:", businessError);
+    return Response.json(
+      { ok: false, error: "No se pudo consultar el negocio." },
+      { status: 500 },
+    );
+  }
+
+  if (!business) {
+    return Response.json(
+      { ok: false, error: "No encuentro ese negocio." },
+      { status: 404 },
+    );
+  }
+
+  const timeZone = business.timezone || "Europe/Madrid";
+  const startsAtDate = allDay
+    ? zonedDateTime(startDate, "00:00", timeZone)
+    : zonedDateTime(startDate, startTime!, timeZone);
+  const endsAtDate = allDay
+    ? zonedDateTime(addDaysIso(endDate ?? startDate, 1), "00:00", timeZone)
+    : zonedDateTime(startDate, endTime!, timeZone);
+
+  if (endsAtDate.getTime() <= startsAtDate.getTime()) {
+    return Response.json(
+      { ok: false, error: "El rango horario del bloqueo no es v\u00e1lido." },
+      { status: 400 },
+    );
+  }
+
+  if (endsAtDate.getTime() <= Date.now()) {
+    return Response.json(
+      { ok: false, error: "El bloqueo debe finalizar en el futuro." },
+      { status: 400 },
+    );
+  }
+
+  const startsAtIso = startsAtDate.toISOString();
+  const endsAtIso = endsAtDate.toISOString();
+  const cleanReason = reason?.trim() ? reason.trim() : null;
+
+  const { data: conflicts, error: conflictError } = await supabase
+    .from("appointments")
+    .select("id")
+    .eq("business_id", businessId)
+    .eq("status", "confirmed")
+    .lt("starts_at", endsAtIso)
+    .gt("ends_at", startsAtIso);
+
+  if (conflictError) {
+    console.error("[/api/schedule-blocks] PATCH conflicts check error:", conflictError);
+  }
+
+  const { data: updated, error: updateError } = await supabase
+    .from("schedule_blocks")
+    .update({
+      starts_at: startsAtIso,
+      ends_at: endsAtIso,
+      reason: cleanReason,
+    })
+    .eq("id", blockId)
+    .eq("business_id", businessId)
+    .select("id, starts_at, ends_at, reason")
+    .maybeSingle();
+
+  if (updateError) {
+    console.error("[/api/schedule-blocks] PATCH error:", updateError);
+    return Response.json(
+      { ok: false, error: "No se pudo actualizar el bloqueo de agenda." },
+      { status: 500 },
+    );
+  }
+
+  if (!updated) {
+    return Response.json(
+      { ok: false, error: "El bloqueo no existe." },
+      { status: 404 },
+    );
+  }
+
+  return Response.json({
+    ok: true,
+    block: formatScheduleBlock(updated, timeZone),
+    conflictingAppointmentsCount: conflicts?.length ?? 0,
+  });
 }
 
 export async function DELETE(request: Request) {

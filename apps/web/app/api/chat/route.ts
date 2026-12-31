@@ -225,6 +225,7 @@ type PromptContext = {
   todayDate: string;
   todayWeekday: string;
   workingHoursText: string;
+  calendarExceptionsText: string;
   servicesText: string;
   servicesById: Record<string, string>;
 };
@@ -295,14 +296,17 @@ ${ctx.servicesText}
 Horario habitual del negocio:
 ${ctx.workingHoursText}
 
+Calendario especial pr\u00f3ximo (festivos, vacaciones, pausas y aperturas excepcionales):
+${ctx.calendarExceptionsText}
+
 Informaci\u00f3n del negocio:
-- FUENTES OFICIALES DIRECTAS (SIN llamar a search_business_info): Para responder sobre el horario habitual de atenci\u00f3n, los servicios disponibles, sus precios, duraci\u00f3n o descripciones b\u00e1sicas, usa SIEMPRE directamente las secciones "Servicios reales del negocio" y "Horario habitual del negocio" de arriba. Esos datos son la fuente oficial actualizada en tiempo real; nunca digas que no tienes el horario ni los precios si aparecen ah\u00ed.
+- FUENTES OFICIALES DIRECTAS (SIN llamar a search_business_info): Para responder sobre el horario habitual, los festivos/vacaciones/aperturas excepcionales pr\u00f3ximos, los servicios disponibles, sus precios, duraci\u00f3n o descripciones b\u00e1sicas, usa SIEMPRE directamente las secciones "Servicios reales del negocio", "Horario habitual del negocio" y "Calendario especial pr\u00f3ximo" de arriba. Para dar horas concretas de reserva o confirmar una fecha sigue siendo obligatorio llamar a check_availability.
 - OBLIGATORIO para el resto de dudas: Ante cualquier otra pregunta sobre el negocio (m\u00e9todos de pago, Bizum, tarjeta, efectivo, financiaci\u00f3n, ubicaci\u00f3n, transporte, parking, pol\u00edtica de cancelaci\u00f3n, mutuas, seguros, normas o detalles adicionales que no figuren en las secciones anteriores), llama SIEMPRE primero a search_business_info antes de responder.
 - NUNCA digas que no dispones de un dato si aparece en las secciones anteriores o sin haber llamado antes a search_business_info en este mismo turno.
 - Si el cliente pregunta por todos los servicios o quiere reservar SIN haber indicado todav\u00eda el servicio, menciona todos los servicios de la lista anterior (consulta search_business_info si pide detalles adicionales) e incluye brevemente esta indicaci\u00f3n: "Tambi\u00e9n puedes elegir y pulsar el servicio en la lista de servicios de la derecha."
 - Si el cliente YA ha nombrado claramente un servicio concreto que coincide con la lista (por ejemplo "Quiero reservar una cita de Diagn\u00f3stico en general"), NO enumeres los dem\u00e1s servicios ni menciones la lista de la derecha: confirma brevemente el servicio elegido y pide la fecha y hora (o llama directamente a check_availability si ya indic\u00f3 fecha/hora). Si la descripci\u00f3n es ambigua o no coincide claramente, pregunta cu\u00e1l prefiere mostrando solo las opciones relacionadas.
 - Mientras el cliente no haya elegido servicio ni fecha/hora, NO le pidas todav\u00eda su nombre ni su tel\u00e9fono: pide primero el servicio (y la fecha/hora).
-- Solo si el dato no aparece en "Servicios reales del negocio" ni en "Horario habitual del negocio", y tras llamar a search_business_info tampoco aparece en los resultados, di que no dispones de esa informaci\u00f3n. No inventes datos.
+- Solo si el dato no aparece en "Servicios reales del negocio", "Horario habitual del negocio" ni "Calendario especial pr\u00f3ximo", y tras llamar a search_business_info tampoco aparece en los resultados, di que no dispones de esa informaci\u00f3n. No inventes datos.
 
 Horarios:
 - Nunca propongas un d\u00eda ni una hora que no haya devuelto check_availability o availableSlots en esta conversaci\u00f3n.
@@ -1898,6 +1902,43 @@ async function loadPromptContext(
 
   const activeServices = serviceList.filter((service) => service.is_active);
 
+  const horizonDate = shiftIsoDate(todayDate, 180);
+  const horizonEndIso = new Date(now.getTime() + 181 * 86_400_000).toISOString();
+  const [
+    { data: upcomingBlocks, error: blocksError },
+    { data: upcomingOverrides, error: overridesError },
+  ] = await Promise.all([
+    supabase
+      .from("schedule_blocks")
+      .select("starts_at, ends_at, reason")
+      .eq("business_id", businessId)
+      .gte("ends_at", now.toISOString())
+      .lte("starts_at", horizonEndIso)
+      .order("starts_at", { ascending: true })
+      .limit(30),
+    supabase
+      .from("schedule_overrides")
+      .select("override_date, is_closed, open_time, close_time, reason")
+      .eq("business_id", businessId)
+      .gte("override_date", todayDate)
+      .lte("override_date", horizonDate)
+      .order("override_date", { ascending: true })
+      .limit(30),
+  ]);
+
+  if (blocksError) {
+    console.error("[/api/chat] loadPromptContext blocks error:", blocksError);
+  }
+  if (overridesError && overridesError.code !== "42P01" && overridesError.code !== "PGRST205") {
+    console.error("[/api/chat] loadPromptContext overrides error:", overridesError);
+  }
+
+  const calendarExceptionsText = formatCalendarExceptions(
+    upcomingBlocks ?? [],
+    overridesError ? [] : (upcomingOverrides ?? []),
+    timeZone,
+  );
+
   return {
     businessId,
     businessName: business?.name?.trim() || "Cita",
@@ -1905,6 +1946,7 @@ async function loadPromptContext(
     todayDate,
     todayWeekday,
     workingHoursText: formatWorkingHours(business?.working_hours),
+    calendarExceptionsText,
     servicesText: formatServices(activeServices),
     servicesById,
   };
@@ -2081,4 +2123,83 @@ function cleanOptional(value: string | null | undefined): string | undefined {
   if (typeof value !== "string") return undefined;
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : undefined;
+}
+function shiftIsoDate(isoDate: string, days: number): string {
+  const [y, m, d] = isoDate.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+}
+
+function datePartInTz(instant: Date, timeZone: string): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(instant);
+}
+
+function timePartInTz(instant: Date, timeZone: string): string {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone,
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(instant);
+  const hour = parts.find((p) => p.type === "hour")?.value ?? "00";
+  const minute = parts.find((p) => p.type === "minute")?.value ?? "00";
+  return `${hour === "24" ? "00" : hour}:${minute}`;
+}
+
+function formatCalendarExceptions(
+  blocks: Array<{ starts_at: string; ends_at: string; reason: string | null }>,
+  overrides: Array<{
+    override_date: string;
+    is_closed: boolean;
+    open_time: string | null;
+    close_time: string | null;
+    reason: string | null;
+  }>,
+  timeZone: string,
+): string {
+  const lines: string[] = [];
+
+  for (const row of blocks) {
+    const start = new Date(row.starts_at);
+    const end = new Date(row.ends_at);
+    const startDate = datePartInTz(start, timeZone);
+    const rawEndDate = datePartInTz(end, timeZone);
+    const startTime = timePartInTz(start, timeZone);
+    const endTime = timePartInTz(end, timeZone);
+    const isAllDay =
+      startTime === "00:00" && endTime === "00:00" && rawEndDate > startDate;
+    const endDate = isAllDay ? shiftIsoDate(rawEndDate, -1) : rawEndDate;
+    const reasonText = row.reason?.trim() ? ` (${row.reason.trim()})` : "";
+    if (isAllDay) {
+      lines.push(
+        startDate === endDate
+          ? `- Cerrado todo el d\u00eda: ${startDate}${reasonText}`
+          : `- Cerrado del ${startDate} al ${endDate}${reasonText}`,
+      );
+    } else {
+      lines.push(
+        `- Pausa parcial el ${startDate} de ${startTime} a ${endTime}${reasonText}`,
+      );
+    }
+  }
+
+  for (const ov of overrides) {
+    const reasonText = ov.reason?.trim() ? ` (${ov.reason.trim()})` : "";
+    if (ov.is_closed) {
+      lines.push(`- Cerrado excepcional el ${ov.override_date}${reasonText}`);
+    } else if (ov.open_time && ov.close_time) {
+      lines.push(
+        `- Horario especial el ${ov.override_date}: ${ov.open_time} a ${ov.close_time}${reasonText}`,
+      );
+    }
+  }
+
+  lines.sort();
+  return lines.length > 0
+    ? lines.join("\n")
+    : "No hay festivos, vacaciones ni horarios especiales registrados en los pr\u00f3ximos 180 d\u00edas.";
 }
