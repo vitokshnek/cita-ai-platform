@@ -99,6 +99,56 @@ function normalizeAndValidateManualPhone(raw: string): string | null {
   return hasPlus || hasDoubleZero ? `+${digits}` : digits;
 }
 
+function parseIsoDateParam(value: string | null): string | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  return /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? trimmed : null;
+}
+
+function nextIsoDate(dateIso: string): string {
+  const [y, m, d] = dateIso.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10);
+}
+
+function resolveLocalDayStartIso(dateIso: string, timeZone: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateIso);
+  if (!match) return new Date(0).toISOString();
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const utcGuess = Date.UTC(year, month - 1, day, 0, 0, 0);
+  try {
+    const formatter = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23",
+    });
+    const toWallUtc = (ms: number) => {
+      const parts = formatter.formatToParts(new Date(ms));
+      const pick = (type: string) =>
+        Number(parts.find((p) => p.type === type)?.value ?? "0");
+      return Date.UTC(
+        pick("year"),
+        pick("month") - 1,
+        pick("day"),
+        pick("hour"),
+        pick("minute"),
+        pick("second"),
+      );
+    };
+    let resultMs = utcGuess - (toWallUtc(utcGuess) - utcGuess);
+    resultMs = utcGuess - (toWallUtc(resultMs) - resultMs);
+    return new Date(resultMs).toISOString();
+  } catch {
+    return `${dateIso}T00:00:00.000Z`;
+  }
+}
+
 export async function GET(request: Request) {
   const unauthorized = requireAdmin(request);
   if (unauthorized) return unauthorized;
@@ -114,6 +164,38 @@ export async function GET(request: Request) {
   }
 
   const businessId = parsedId.data;
+  const scopeParam = searchParams.get("scope")?.trim();
+  const scope: "agenda" | "history" | "all" =
+    scopeParam === "agenda" || scopeParam === "history" || scopeParam === "all"
+      ? scopeParam
+      : "all";
+
+  const statusParam = searchParams.get("status")?.trim();
+  const statusFilter: "confirmed" | "cancelled" | null =
+    statusParam === "confirmed" || statusParam === "cancelled"
+      ? statusParam
+      : null;
+
+  const fromDate = parseIsoDateParam(searchParams.get("from"));
+  const toDate = parseIsoDateParam(searchParams.get("to"));
+  const rawSearch = (searchParams.get("q") ?? "").trim();
+  const safeSearch = rawSearch
+    .replace(/[,()%_*\\"]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 80);
+
+  const defaultLimit = scope === "history" ? 50 : 200;
+  const maxLimit = scope === "history" ? 200 : 500;
+  const rawLimit = Number(searchParams.get("limit") ?? "");
+  const limit =
+    Number.isFinite(rawLimit) && rawLimit >= 1
+      ? Math.min(Math.floor(rawLimit), maxLimit)
+      : defaultLimit;
+
+  const rawOffset = Number(searchParams.get("offset") ?? "");
+  const offset =
+    Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0;
 
   let supabase;
   try {
@@ -126,33 +208,14 @@ export async function GET(request: Request) {
     );
   }
 
-  const [
-    { data: business, error: businessError },
-    { data: services, error: servicesError },
-    { data: appointments, error: appointmentsError },
-  ] = await Promise.all([
-    supabase.from("businesses").select("*").eq("id", businessId).maybeSingle(),
-    supabase
-      .from("services")
-      .select("id, name, duration_minutes, price_eur, description, is_active, created_at")
-      .eq("business_id", businessId)
-      .order("name", { ascending: true }),
-    supabase
-      .from("appointments")
-      .select(
-        "id, service_id, customer_name, customer_phone, customer_email, reminder_sent_at, notes, starts_at, ends_at, status",
-      )
-      .eq("business_id", businessId)
-      .order("starts_at", { ascending: true })
-      .limit(100),
-  ]);
+  const { data: business, error: businessError } = await supabase
+    .from("businesses")
+    .select("*")
+    .eq("id", businessId)
+    .maybeSingle();
 
-  if (businessError || servicesError || appointmentsError) {
-    console.error("[/api/appointments] GET error:", {
-      businessError,
-      servicesError,
-      appointmentsError,
-    });
+  if (businessError) {
+    console.error("[/api/appointments] GET business error:", businessError);
     return Response.json(
       { ok: false, error: "No se pudo cargar la agenda del negocio." },
       { status: 500 },
@@ -168,6 +231,75 @@ export async function GET(request: Request) {
     typeof businessRecord?.name === "string" && businessRecord.name.trim()
       ? businessRecord.name.trim()
       : "Cl\u00ednica Dental";
+
+  const todayDate = calendarDateInTimeZone(new Date(), timeZone);
+
+  let appointmentsQuery = supabase
+    .from("appointments")
+    .select(
+      "id, service_id, customer_name, customer_phone, customer_email, reminder_sent_at, notes, starts_at, ends_at, status",
+      { count: "exact" },
+    )
+    .eq("business_id", businessId);
+
+  if (scope === "agenda") {
+    appointmentsQuery = appointmentsQuery.gte(
+      "ends_at",
+      resolveLocalDayStartIso(todayDate, timeZone),
+    );
+  }
+
+  if (statusFilter) {
+    appointmentsQuery = appointmentsQuery.eq("status", statusFilter);
+  }
+
+  if (fromDate) {
+    appointmentsQuery = appointmentsQuery.gte(
+      "starts_at",
+      resolveLocalDayStartIso(fromDate, timeZone),
+    );
+  }
+
+  if (toDate) {
+    appointmentsQuery = appointmentsQuery.lt(
+      "starts_at",
+      resolveLocalDayStartIso(nextIsoDate(toDate), timeZone),
+    );
+  }
+
+  if (safeSearch) {
+    const pattern = `%${safeSearch}%`;
+    appointmentsQuery = appointmentsQuery.or(
+      `customer_name.ilike.${pattern},customer_phone.ilike.${pattern},customer_email.ilike.${pattern},notes.ilike.${pattern}`,
+    );
+  }
+
+  appointmentsQuery = appointmentsQuery
+    .order("starts_at", { ascending: scope !== "history" })
+    .range(offset, offset + limit);
+
+  const [
+    { data: services, error: servicesError },
+    { data: appointments, error: appointmentsError, count: appointmentsCount },
+  ] = await Promise.all([
+    supabase
+      .from("services")
+      .select("id, name, duration_minutes, price_eur, description, is_active, created_at")
+      .eq("business_id", businessId)
+      .order("name", { ascending: true }),
+    appointmentsQuery,
+  ]);
+
+  if (servicesError || appointmentsError) {
+    console.error("[/api/appointments] GET error:", {
+      servicesError,
+      appointmentsError,
+    });
+    return Response.json(
+      { ok: false, error: "No se pudo cargar la agenda del negocio." },
+      { status: 500 },
+    );
+  }
 
   const servicesMap = new Map<string, { name: string; duration: number }>();
   const formattedServices = (services ?? []).map((service) => {
@@ -186,7 +318,15 @@ export async function GET(request: Request) {
     };
   });
 
-  const formatted = (appointments ?? []).map((row) => {
+  const rawRows = appointments ?? [];
+  const hasMore = rawRows.length > limit;
+  const pageRows = hasMore ? rawRows.slice(0, limit) : rawRows;
+  const total =
+    typeof appointmentsCount === "number"
+      ? appointmentsCount
+      : offset + pageRows.length;
+
+  const formatted = pageRows.map((row) => {
     const start = new Date(row.starts_at);
     const end = new Date(row.ends_at);
     const svc = servicesMap.get(row.service_id);
@@ -214,6 +354,12 @@ export async function GET(request: Request) {
       timeZone,
       services: formattedServices,
       appointments: formatted,
+      scope,
+      todayDate,
+      hasMore,
+      limit,
+      offset,
+      total,
     },
     { headers: { "Cache-Control": "no-store" } },
   );

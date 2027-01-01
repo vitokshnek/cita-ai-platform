@@ -121,6 +121,32 @@ function normalizeAndValidateManualPhone(raw: string): string | null {
   return hasPlus || hasDoubleZero ? `+${digits}` : digits;
 }
 
+type AdminSection =
+  | "agenda"
+  | "historial"
+  | "servicios"
+  | "horario"
+  | "calendario"
+  | "conocimiento";
+
+type HistoryFilters = {
+  q: string;
+  from: string;
+  to: string;
+  status: "all" | "confirmed" | "cancelled";
+};
+
+const VALID_SECTIONS: readonly AdminSection[] = [
+  "agenda",
+  "historial",
+  "servicios",
+  "horario",
+  "calendario",
+  "conocimiento",
+];
+
+const HISTORY_PAGE_SIZE = 50;
+
 function formatPriceEur(price: number): string {
   return Number.isInteger(price) ? `${price} €` : `${price.toFixed(2)} €`;
 }
@@ -132,17 +158,38 @@ export default function AdminPage() {
   const [authError, setAuthError] = useState<string | null>(null);
 
   const [businessId, setBusinessId] = useState(DEFAULT_BUSINESS_ID);
-  const [showConfig, setShowConfig] = useState(false);
+  const [activeSection, setActiveSection] = useState<AdminSection>("agenda");
   const [businessName, setBusinessName] = useState("Clínica Dental");
   const [businessTimeZone, setBusinessTimeZone] = useState(DEFAULT_TIME_ZONE);
 
   const [services, setServices] = useState<ServiceItem[]>([]);
   const [appointments, setAppointments] = useState<AppointmentItem[]>([]);
+  const [agendaHasMore, setAgendaHasMore] = useState(false);
+  const [agendaTotal, setAgendaTotal] = useState(0);
   const [agendaLoading, setAgendaLoading] = useState(false);
   const [agendaError, setAgendaError] = useState<string | null>(null);
   const [agendaTab, setAgendaTab] = useState<"confirmed" | "cancelled">("confirmed");
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [anonymizingId, setAnonymizingId] = useState<string | null>(null);
+
+  const [historyAppointments, setHistoryAppointments] = useState<AppointmentItem[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [historyQuery, setHistoryQuery] = useState("");
+  const [historyFrom, setHistoryFrom] = useState("");
+  const [historyTo, setHistoryTo] = useState("");
+  const [historyStatus, setHistoryStatus] = useState<"all" | "confirmed" | "cancelled">("all");
+  const [historyAppliedFilters, setHistoryAppliedFilters] = useState<HistoryFilters>({
+    q: "",
+    from: "",
+    to: "",
+    status: "all",
+  });
+  const [historyOffset, setHistoryOffset] = useState(0);
+  const [historyHasMore, setHistoryHasMore] = useState(false);
+  const [historyTotal, setHistoryTotal] = useState(0);
+  const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
+  const historyReqSeqRef = useRef(0);
 
   const [editingAppt, setEditingAppt] = useState<AppointmentItem | null>(null);
   const [editServiceId, setEditServiceId] = useState("");
@@ -265,8 +312,17 @@ export default function AdminPage() {
     agendaInFlightRef.current = false;
     lastAgendaSignatureRef.current = null;
     lastAgendaFetchAtRef.current = 0;
+    historyReqSeqRef.current += 1;
     setAgendaLoading(false);
     setAppointments([]);
+    setAgendaHasMore(false);
+    setAgendaTotal(0);
+    setHistoryLoading(false);
+    setHistoryError(null);
+    setHistoryAppointments([]);
+    setHistoryHasMore(false);
+    setHistoryTotal(0);
+    setHistoryOffset(0);
     setServices([]);
     setChunks([]);
     setBusinessTimeZone(DEFAULT_TIME_ZONE);
@@ -295,7 +351,7 @@ export default function AdminPage() {
       }
       try {
         const res = await fetch(
-          `/api/appointments?businessId=${encodeURIComponent(trimmed)}`,
+          `/api/appointments?businessId=${encodeURIComponent(trimmed)}&scope=agenda&limit=200`,
           { cache: "no-store" },
         );
 
@@ -310,6 +366,8 @@ export default function AdminPage() {
           timeZone?: string;
           services?: ServiceItem[];
           appointments?: AppointmentItem[];
+          hasMore?: boolean;
+          total?: number;
           error?: string;
         } | null;
 
@@ -329,12 +387,17 @@ export default function AdminPage() {
             : DEFAULT_TIME_ZONE;
         const nextServices = Array.isArray(data.services) ? data.services : [];
         const nextAppointments = data.appointments ?? [];
+        const nextHasMore = Boolean(data.hasMore);
+        const nextTotal =
+          typeof data.total === "number" ? data.total : nextAppointments.length;
         const nextSignature = JSON.stringify({
           businessId: trimmed,
           businessName: nextBusinessName,
           timeZone: nextTimeZone,
           services: nextServices,
           appointments: nextAppointments,
+          hasMore: nextHasMore,
+          total: nextTotal,
         });
 
         if (silent && lastAgendaSignatureRef.current === nextSignature) {
@@ -346,6 +409,8 @@ export default function AdminPage() {
         setBusinessTimeZone(nextTimeZone);
         setServices(nextServices);
         setAppointments(nextAppointments);
+        setAgendaHasMore(nextHasMore);
+        setAgendaTotal(nextTotal);
       } catch (err) {
         if (!silent && reqSeq === agendaReqSeqRef.current) {
           setAgendaError(
@@ -363,6 +428,100 @@ export default function AdminPage() {
     },
     [handleUnauthorized],
   );
+
+  const loadHistory = useCallback(
+    async (idToLoad: string, offset: number, filters: HistoryFilters) => {
+      const trimmed = idToLoad.trim();
+      if (!UUID_REGEX.test(trimmed)) return;
+
+      const reqSeq = historyReqSeqRef.current + 1;
+      historyReqSeqRef.current = reqSeq;
+      setHistoryLoading(true);
+      setHistoryError(null);
+
+      try {
+        const params = new URLSearchParams({
+          businessId: trimmed,
+          scope: "history",
+          limit: String(HISTORY_PAGE_SIZE),
+          offset: String(offset),
+        });
+        if (filters.q) params.set("q", filters.q);
+        if (filters.from) params.set("from", filters.from);
+        if (filters.to) params.set("to", filters.to);
+        if (filters.status !== "all") params.set("status", filters.status);
+
+        const res = await fetch(`/api/appointments?${params.toString()}`, {
+          cache: "no-store",
+        });
+
+        if (res.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          businessName?: string;
+          timeZone?: string;
+          services?: ServiceItem[];
+          appointments?: AppointmentItem[];
+          hasMore?: boolean;
+          total?: number;
+          error?: string;
+        } | null;
+
+        if (!res.ok || !data?.ok) {
+          throw new Error(
+            data?.error || `Error al cargar el historial (${res.status})`,
+          );
+        }
+
+        if (reqSeq !== historyReqSeqRef.current) return;
+
+        if (data.businessName) setBusinessName(data.businessName);
+        if (typeof data.timeZone === "string" && data.timeZone.trim()) {
+          setBusinessTimeZone(data.timeZone.trim());
+        }
+        if (Array.isArray(data.services)) setServices(data.services);
+
+        const nextRows = data.appointments ?? [];
+        setHistoryAppointments(nextRows);
+        setHistoryHasMore(Boolean(data.hasMore));
+        setHistoryTotal(
+          typeof data.total === "number" ? data.total : offset + nextRows.length,
+        );
+      } catch (err) {
+        if (reqSeq === historyReqSeqRef.current) {
+          setHistoryError(
+            err instanceof Error
+              ? err.message
+              : "No se pudo cargar el historial de citas.",
+          );
+        }
+      } finally {
+        if (reqSeq === historyReqSeqRef.current) {
+          setHistoryLoading(false);
+        }
+      }
+    },
+    [handleUnauthorized],
+  );
+
+  const navigateSection = useCallback((section: AdminSection) => {
+    setActiveSection(section);
+    try {
+      const url = new URL(window.location.href);
+      if (section === "agenda") {
+        url.searchParams.delete("section");
+      } else {
+        url.searchParams.set("section", section);
+      }
+      window.history.pushState({}, "", url.toString());
+    } catch {
+      // ignore URL sync errors
+    }
+  }, []);
 
   const loadKnowledge = useCallback(
     async (idToLoad: string) => {
@@ -409,6 +568,20 @@ export default function AdminPage() {
   );
 
   useEffect(() => {
+    const syncFromUrl = () => {
+      const param = new URLSearchParams(window.location.search).get("section");
+      if (param && VALID_SECTIONS.includes(param as AdminSection)) {
+        setActiveSection(param as AdminSection);
+      } else {
+        setActiveSection("agenda");
+      }
+    };
+    syncFromUrl();
+    window.addEventListener("popstate", syncFromUrl);
+    return () => window.removeEventListener("popstate", syncFromUrl);
+  }, []);
+
+  useEffect(() => {
     if (authState !== "authenticated") return;
     void loadAppointments(businessId);
     void loadKnowledge(businessId);
@@ -416,6 +589,21 @@ export default function AdminPage() {
 
   useEffect(() => {
     if (authState !== "authenticated") return;
+    if (activeSection !== "historial") return;
+    void loadHistory(businessId, historyOffset, historyAppliedFilters);
+  }, [
+    authState,
+    businessId,
+    activeSection,
+    historyOffset,
+    historyAppliedFilters,
+    historyRefreshKey,
+    loadHistory,
+  ]);
+
+  useEffect(() => {
+    if (authState !== "authenticated") return;
+    if (activeSection !== "agenda") return;
     const trimmed = businessId.trim();
     if (!UUID_REGEX.test(trimmed)) return;
 
@@ -435,6 +623,7 @@ export default function AdminPage() {
       void loadAppointments(trimmed, { silent: true });
     };
 
+    pollOnResume();
     const timer = window.setInterval(pollIfVisible, AGENDA_POLL_INTERVAL_MS);
     document.addEventListener("visibilitychange", pollOnResume);
     window.addEventListener("focus", pollOnResume);
@@ -444,7 +633,7 @@ export default function AdminPage() {
       document.removeEventListener("visibilitychange", pollOnResume);
       window.removeEventListener("focus", pollOnResume);
     };
-  }, [authState, businessId, loadAppointments]);
+  }, [authState, activeSection, businessId, loadAppointments]);
 
   useEffect(() => {
     if (!isManualOpen) return;
@@ -720,6 +909,7 @@ export default function AdminPage() {
 
       clearEditState();
       await loadAppointments(trimmedBusinessId);
+      setHistoryRefreshKey((k) => k + 1);
     } catch (err) {
       setEditError(
         err instanceof Error
@@ -767,6 +957,7 @@ export default function AdminPage() {
 
       clearEditState();
       await loadAppointments(trimmedBusinessId);
+      setHistoryRefreshKey((k) => k + 1);
     } catch (err) {
       setEditError(
         err instanceof Error ? err.message : "No se pudo eliminar la cita.",
@@ -953,6 +1144,7 @@ export default function AdminPage() {
 
       clearManualState();
       await loadAppointments(trimmedBusinessId);
+      setHistoryRefreshKey((k) => k + 1);
     } catch (err) {
       setManualError(
         err instanceof Error ? err.message : "No se pudo crear la cita manual.",
@@ -994,6 +1186,7 @@ export default function AdminPage() {
       }
 
       await loadAppointments(trimmedBusinessId);
+      setHistoryRefreshKey((k) => k + 1);
     } catch (err) {
       setAgendaError(
         err instanceof Error ? err.message : "No se pudo cancelar la cita.",
@@ -1008,7 +1201,7 @@ export default function AdminPage() {
     if (!UUID_REGEX.test(trimmedBusinessId) || anonymizingId) return;
 
     const confirmed = window.confirm(
-      `¿Anonimizar los datos personales de "${appt.customerName}"? Esta acción elimina nombre, teléfono y notas de forma irreversible (y cancela la cita si sigue confirmada y es futura).`,
+      `¿Anonimizar los datos personales de "${appt.customerName}" (RGPD)? Esta acción elimina nombre, teléfono, email y notas de forma irreversible, pero conserva la fila en el historial (y cancela la cita si sigue confirmada y es futura). Para borrar el registro por completo usa «Editar → Eliminar cita definitivamente».`,
     );
     if (!confirmed) return;
 
@@ -1040,6 +1233,7 @@ export default function AdminPage() {
       }
 
       await loadAppointments(trimmedBusinessId);
+      setHistoryRefreshKey((k) => k + 1);
     } catch (err) {
       setAgendaError(
         err instanceof Error ? err.message : "No se pudo anonimizar la cita.",
@@ -1413,34 +1607,142 @@ export default function AdminPage() {
   const visibleAppointments = appointments.filter((a) => a.status === agendaTab);
   const visibleCount = agendaTab === "confirmed" ? confirmedCount : cancelledCount;
 
+  const handleHistorySubmit = (e: FormEvent) => {
+    e.preventDefault();
+    setHistoryOffset(0);
+    setHistoryAppliedFilters({
+      q: historyQuery.trim(),
+      from: historyFrom,
+      to: historyTo,
+      status: historyStatus,
+    });
+  };
+
+  const handleHistoryReset = () => {
+    setHistoryQuery("");
+    setHistoryFrom("");
+    setHistoryTo("");
+    setHistoryStatus("all");
+    setHistoryOffset(0);
+    setHistoryAppliedFilters({ q: "", from: "", to: "", status: "all" });
+  };
+
+  const isNavItemActive = (item: AdminSection) =>
+    activeSection === item || (item === "horario" && activeSection === "calendario");
+
+  const historyRangeStart = historyAppointments.length > 0 ? historyOffset + 1 : 0;
+  const historyRangeEnd = historyOffset + historyAppointments.length;
+  const isHistoryFiltered =
+    Boolean(historyAppliedFilters.q) ||
+    Boolean(historyAppliedFilters.from) ||
+    Boolean(historyAppliedFilters.to) ||
+    historyAppliedFilters.status !== "all";
+
   return (
     <main style={{ minHeight: "100vh", padding: "20px", boxSizing: "border-box" }}>
       <style>{`
         .admin-shell {
-          max-width: 1240px;
+          max-width: 1340px;
           margin: 0 auto;
           display: flex;
           flex-direction: column;
           gap: 16px;
         }
-        .admin-grid {
+        .admin-layout {
           display: grid;
-          grid-template-columns: 1.15fr 1fr;
-          gap: 20px;
+          grid-template-columns: 236px minmax(0, 1fr);
+          gap: 16px;
           align-items: start;
+        }
+        .admin-sidebar {
+          background-color: #ffffff;
+          border: 1px solid #e2e8f0;
+          border-radius: 14px;
+          padding: 10px;
+          box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+          display: flex;
+          flex-direction: column;
+          gap: 4px;
+          position: sticky;
+          top: 16px;
+        }
+        .admin-nav-btn {
+          width: 100%;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          padding: 9px 11px;
+          border-radius: 9px;
+          border: 1px solid transparent;
+          background-color: transparent;
+          color: #334155;
+          font-size: 13px;
+          font-weight: 500;
+          text-align: left;
+          cursor: pointer;
+          font-family: inherit;
+        }
+        .admin-nav-btn:hover {
+          background-color: #f1f5f9;
+        }
+        .admin-nav-btn.is-active {
+          background-color: #eff6ff;
+          border-color: #bfdbfe;
+          color: #1d4ed8;
+          font-weight: 600;
+        }
+        .admin-nav-badge {
+          font-size: 11px;
+          font-weight: 600;
+          padding: 1px 7px;
+          border-radius: 999px;
+          background-color: #f1f5f9;
+          color: #475569;
+          white-space: nowrap;
+        }
+        .admin-nav-btn.is-active .admin-nav-badge {
+          background-color: #dbeafe;
+          color: #1d4ed8;
+        }
+        .admin-content {
+          min-width: 0;
+          display: flex;
+          flex-direction: column;
+          gap: 12px;
+        }
+        .history-filter-grid {
+          display: grid;
+          grid-template-columns: minmax(200px, 1.8fr) repeat(3, minmax(125px, 1fr)) auto auto;
+          gap: 8px;
+          align-items: end;
         }
         .manual-row {
           display: grid;
           grid-template-columns: 1fr 1fr;
           gap: 12px;
         }
-        @media (max-width: 900px) {
-          .admin-grid {
+        @media (max-width: 980px) {
+          .admin-layout {
             grid-template-columns: 1fr;
+          }
+          .admin-sidebar {
+            position: static;
+            flex-direction: row;
+            flex-wrap: wrap;
+          }
+          .admin-nav-btn {
+            width: auto;
+          }
+          .history-filter-grid {
+            grid-template-columns: 1fr 1fr;
           }
         }
         @media (max-width: 520px) {
           .manual-row {
+            grid-template-columns: 1fr;
+          }
+          .history-filter-grid {
             grid-template-columns: 1fr;
           }
         }
@@ -1470,7 +1772,7 @@ export default function AdminPage() {
                 {businessName} — Panel de administración
               </h1>
               <p style={{ margin: "2px 0 0", fontSize: "12px", color: "#64748b" }}>
-                Gestión privada de agenda y base de conocimiento IA
+                Gestión privada de agenda, historial, servicios y asistente IA
               </p>
             </div>
 
@@ -1513,20 +1815,7 @@ export default function AdminPage() {
               >
                 Abrir chat público
               </Link>
-              <button
-                type="button"
-                onClick={() => setShowConfig((prev) => !prev)}
-                style={{
-                  fontSize: "12px",
-                  padding: "6px 10px",
-                  borderRadius: "8px",
-                  border: "1px solid #cbd5e1",
-                  backgroundColor: showConfig ? "#e2e8f0" : "#ffffff",
-                  cursor: "pointer",
-                }}
-              >
-                {showConfig ? "Cerrar configuraci\u00f3n" : "Configuraci\u00f3n"}
-              </button>
+
               <button
                 type="button"
                 onClick={() => void handleLogout()}
@@ -1546,75 +1835,106 @@ export default function AdminPage() {
             </div>
           </div>
 
-          {showConfig && (
-            <div>
-              <AdminCatalogConfig
-                businessId={businessId}
-                refreshKey={catalogRefreshKey}
-                onCatalogChanged={() => {
-                  setCatalogRefreshKey((k) => k + 1);
-                  void loadAppointments(businessId);
-                }}
-                onUnauthorized={handleUnauthorized}
-              />
-              <details style={{ marginTop: "12px" }}>
-                <summary
-                  style={{
-                    fontSize: "11px",
-                    fontWeight: 600,
-                    color: "#64748b",
-                    cursor: "pointer",
-                  }}
-                >
-                  Opciones t&eacute;cnicas (Business ID)
-                </summary>
-                <div style={{ marginTop: "8px" }}>
-                  <label
-                    htmlFor="businessId"
-                    style={{
-                      display: "block",
-                      fontSize: "11px",
-                      fontWeight: 600,
-                      color: "#475569",
-                      marginBottom: "4px",
-                    }}
-                  >
-                    Business ID (UUID de Supabase)
-                  </label>
-                  <input
-                    id="businessId"
-                    type="text"
-                    value={businessId}
-                    onChange={(e) => handleBusinessIdChange(e.target.value)}
-                    style={{
-                      width: "100%",
-                      boxSizing: "border-box",
-                      fontSize: "13px",
-                      padding: "7px 10px",
-                      border: "1px solid #cbd5e1",
-                      borderRadius: "8px",
-                      fontFamily: "monospace",
-                    }}
-                  />
-                </div>
-              </details>
-            </div>
-          )}
         </header>
 
-        <div className="admin-grid">
-          <section
-            style={{
-              backgroundColor: "#ffffff",
-              border: "1px solid #e2e8f0",
-              borderRadius: "14px",
-              boxShadow: "0 1px 3px rgba(15, 23, 42, 0.06)",
-              display: "flex",
-              flexDirection: "column",
-              height: "78vh",
-              overflow: "hidden",
-            }}
-          >
+        <div className="admin-layout">
+          <nav className="admin-sidebar" aria-label="Secciones del panel">
+            <button
+              type="button"
+              onClick={() => navigateSection("agenda")}
+              className={`admin-nav-btn${isNavItemActive("agenda") ? " is-active" : ""}`}
+            >
+              <span>Agenda</span>
+              <span className="admin-nav-badge">{confirmedCount}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateSection("historial")}
+              className={`admin-nav-btn${isNavItemActive("historial") ? " is-active" : ""}`}
+            >
+              <span>Historial</span>
+              {historyTotal > 0 && (
+                <span className="admin-nav-badge">{historyTotal}</span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateSection("servicios")}
+              className={`admin-nav-btn${isNavItemActive("servicios") ? " is-active" : ""}`}
+            >
+              <span>Servicios y tarifas</span>
+              <span className="admin-nav-badge">{services.length}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateSection("horario")}
+              className={`admin-nav-btn${isNavItemActive("horario") ? " is-active" : ""}`}
+            >
+              <span>Horario y calendario</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateSection("conocimiento")}
+              className={`admin-nav-btn${isNavItemActive("conocimiento") ? " is-active" : ""}`}
+            >
+              <span>Conocimiento IA</span>
+              <span className="admin-nav-badge">{chunks.length}</span>
+            </button>
+          </nav>
+
+          <div className="admin-content">
+            {activeSection === "agenda" && (
+              <>
+                {agendaHasMore && (
+                  <div
+                    style={{
+                      padding: "10px 14px",
+                      borderRadius: "10px",
+                      backgroundColor: "#fffbeb",
+                      border: "1px solid #fde68a",
+                      color: "#92400e",
+                      fontSize: "12px",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: "10px",
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    <span>
+                      Mostrando las primeras {appointments.length} citas de {agendaTotal} (hoy y futuras).
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => navigateSection("historial")}
+                      style={{
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        padding: "4px 10px",
+                        borderRadius: "7px",
+                        border: "1px solid #fcd34d",
+                        backgroundColor: "#ffffff",
+                        color: "#92400e",
+                        cursor: "pointer",
+                      }}
+                    >
+                      Buscar en Historial
+                    </button>
+                  </div>
+                )}
+                <section
+                  style={{
+                    backgroundColor: "#ffffff",
+                    border: "1px solid #e2e8f0",
+                    borderRadius: "14px",
+                    boxShadow: "0 1px 3px rgba(15, 23, 42, 0.06)",
+                    display: "flex",
+                    flexDirection: "column",
+                    minHeight: "62vh",
+                    maxHeight: "78vh",
+                    overflow: "hidden",
+                  }}
+                >
             <header
               style={{
                 padding: "14px 16px",
@@ -1631,7 +1951,7 @@ export default function AdminPage() {
                   Agenda ({visibleCount})
                 </h2>
                 <p style={{ margin: "2px 0 0", fontSize: "12px", color: "#64748b" }}>
-                  {agendaTab === "confirmed" ? "Citas activas confirmadas" : "Citas canceladas"}
+                  {agendaTab === "confirmed" ? "Citas de hoy y futuras confirmadas (auto-actualización 30 s)" : "Citas de hoy y futuras canceladas"}
                 </p>
               </div>
               <div
@@ -1961,19 +2281,587 @@ export default function AdminPage() {
               })}
             </div>
           </section>
+              </>
+            )}
 
-          <section
-            style={{
-              backgroundColor: "#ffffff",
-              border: "1px solid #e2e8f0",
-              borderRadius: "14px",
-              boxShadow: "0 1px 3px rgba(15, 23, 42, 0.06)",
-              display: "flex",
-              flexDirection: "column",
-              height: "78vh",
-              overflow: "hidden",
-            }}
-          >
+            {activeSection === "historial" && (
+              <section
+                style={{
+                  backgroundColor: "#ffffff",
+                  border: "1px solid #e2e8f0",
+                  borderRadius: "14px",
+                  boxShadow: "0 1px 3px rgba(15, 23, 42, 0.06)",
+                  display: "flex",
+                  flexDirection: "column",
+                  minHeight: "62vh",
+                  overflow: "hidden",
+                }}
+              >
+                <header
+                  style={{
+                    padding: "14px 16px",
+                    borderBottom: "1px solid #e2e8f0",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    flexWrap: "wrap",
+                    gap: "8px",
+                  }}
+                >
+                  <div>
+                    <h2 style={{ margin: 0, fontSize: "16px", fontWeight: 700 }}>
+                      Historial de citas ({historyTotal})
+                    </h2>
+                    <p style={{ margin: "2px 0 0", fontSize: "12px", color: "#64748b" }}>
+                      Visitas pasadas, futuras y canceladas con sus notas internas
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void loadHistory(businessId, historyOffset, historyAppliedFilters)
+                    }
+                    disabled={historyLoading}
+                    style={{
+                      fontSize: "12px",
+                      padding: "6px 10px",
+                      borderRadius: "8px",
+                      border: "1px solid #cbd5e1",
+                      backgroundColor: "#ffffff",
+                      cursor: historyLoading ? "wait" : "pointer",
+                    }}
+                  >
+                    {historyLoading ? "..." : "Refrescar"}
+                  </button>
+                </header>
+
+                <div
+                  style={{
+                    padding: "12px 16px",
+                    borderBottom: "1px solid #e2e8f0",
+                    backgroundColor: "#f8fafc",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "10px",
+                  }}
+                >
+                  <form onSubmit={handleHistorySubmit} className="history-filter-grid">
+                    <div>
+                      <label
+                        htmlFor="historyQuery"
+                        style={{
+                          display: "block",
+                          fontSize: "11px",
+                          fontWeight: 600,
+                          color: "#475569",
+                          marginBottom: "4px",
+                        }}
+                      >
+                        Buscar cliente o notas
+                      </label>
+                      <input
+                        id="historyQuery"
+                        type="text"
+                        value={historyQuery}
+                        onChange={(e) => setHistoryQuery(e.target.value)}
+                        placeholder="Nombre, teléfono, email o notas..."
+                        style={{
+                          width: "100%",
+                          boxSizing: "border-box",
+                          fontSize: "12px",
+                          padding: "7px 10px",
+                          borderRadius: "8px",
+                          border: "1px solid #cbd5e1",
+                          backgroundColor: "#ffffff",
+                        }}
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="historyFrom"
+                        style={{
+                          display: "block",
+                          fontSize: "11px",
+                          fontWeight: 600,
+                          color: "#475569",
+                          marginBottom: "4px",
+                        }}
+                      >
+                        Desde
+                      </label>
+                      <input
+                        id="historyFrom"
+                        type="date"
+                        value={historyFrom}
+                        onChange={(e) => setHistoryFrom(e.target.value)}
+                        style={{
+                          width: "100%",
+                          boxSizing: "border-box",
+                          fontSize: "12px",
+                          padding: "6px 8px",
+                          borderRadius: "8px",
+                          border: "1px solid #cbd5e1",
+                          backgroundColor: "#ffffff",
+                        }}
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="historyTo"
+                        style={{
+                          display: "block",
+                          fontSize: "11px",
+                          fontWeight: 600,
+                          color: "#475569",
+                          marginBottom: "4px",
+                        }}
+                      >
+                        Hasta
+                      </label>
+                      <input
+                        id="historyTo"
+                        type="date"
+                        value={historyTo}
+                        onChange={(e) => setHistoryTo(e.target.value)}
+                        style={{
+                          width: "100%",
+                          boxSizing: "border-box",
+                          fontSize: "12px",
+                          padding: "6px 8px",
+                          borderRadius: "8px",
+                          border: "1px solid #cbd5e1",
+                          backgroundColor: "#ffffff",
+                        }}
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="historyStatus"
+                        style={{
+                          display: "block",
+                          fontSize: "11px",
+                          fontWeight: 600,
+                          color: "#475569",
+                          marginBottom: "4px",
+                        }}
+                      >
+                        Estado
+                      </label>
+                      <select
+                        id="historyStatus"
+                        value={historyStatus}
+                        onChange={(e) =>
+                          setHistoryStatus(
+                            e.target.value as "all" | "confirmed" | "cancelled",
+                          )
+                        }
+                        style={{
+                          width: "100%",
+                          boxSizing: "border-box",
+                          fontSize: "12px",
+                          padding: "7px 8px",
+                          borderRadius: "8px",
+                          border: "1px solid #cbd5e1",
+                          backgroundColor: "#ffffff",
+                        }}
+                      >
+                        <option value="all">Todos</option>
+                        <option value="confirmed">Confirmadas</option>
+                        <option value="cancelled">Canceladas</option>
+                      </select>
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={historyLoading}
+                      style={{
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        padding: "7px 14px",
+                        borderRadius: "8px",
+                        border: "none",
+                        backgroundColor: "#0f172a",
+                        color: "#ffffff",
+                        cursor: historyLoading ? "wait" : "pointer",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      Filtrar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleHistoryReset}
+                      disabled={historyLoading}
+                      style={{
+                        fontSize: "12px",
+                        padding: "7px 12px",
+                        borderRadius: "8px",
+                        border: "1px solid #cbd5e1",
+                        backgroundColor: "#ffffff",
+                        color: "#334155",
+                        cursor: "pointer",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      Limpiar
+                    </button>
+                  </form>
+                  <div style={{ fontSize: "11px", color: "#64748b", lineHeight: 1.45 }}>
+                    Las <strong>notas</strong> se conservan junto con el historial para anotaciones administrativas y referencias internas opcionales (evita introducir datos clínicos sensibles).{" "}
+                    <strong>Anonimizar</strong> borra datos personales y notas manteniendo la fila (RGPD);{" "}
+                    <strong>Editar &rarr; Eliminar cita definitivamente</strong> borra el registro de la base de datos.
+                  </div>
+                </div>
+
+                <div
+                  style={{
+                    flex: 1,
+                    padding: "14px 16px",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "10px",
+                  }}
+                >
+                  {historyError && (
+                    <div
+                      style={{
+                        padding: "10px 12px",
+                        borderRadius: "10px",
+                        backgroundColor: "#fef2f2",
+                        border: "1px solid #fecaca",
+                        color: "#b91c1c",
+                        fontSize: "12px",
+                      }}
+                    >
+                      {historyError}
+                    </div>
+                  )}
+
+                  {!historyError && historyLoading && historyAppointments.length === 0 && (
+                    <div style={{ fontSize: "13px", color: "#64748b", padding: "12px 0" }}>
+                      Cargando historial...
+                    </div>
+                  )}
+
+                  {!historyError && !historyLoading && historyAppointments.length === 0 && (
+                    <div style={{ fontSize: "13px", color: "#64748b", padding: "12px 0" }}>
+                      {isHistoryFiltered
+                        ? "No hay citas que coincidan con esos filtros."
+                        : "Todavía no hay citas registradas en el historial."}
+                    </div>
+                  )}
+
+                  {historyAppointments.map((appt) => {
+                    const isConfirmed = appt.status === "confirmed";
+                    const trimmedNotes = appt.notes?.trim() ?? "";
+                    const canAnonymize =
+                      appt.customerName !== "Cliente anonimizado" ||
+                      Boolean(appt.customerPhone) ||
+                      Boolean(appt.customerEmail) ||
+                      Boolean(appt.notes);
+
+                    return (
+                      <div
+                        key={appt.id}
+                        style={{
+                          border: "1px solid #e2e8f0",
+                          borderRadius: "12px",
+                          padding: "12px 14px",
+                          backgroundColor: isConfirmed ? "#ffffff" : "#f8fafc",
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "flex-start",
+                          gap: "12px",
+                          flexWrap: "wrap",
+                        }}
+                      >
+                        <div style={{ minWidth: 0, flex: "1 1 280px" }}>
+                          <div
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              gap: "8px",
+                              flexWrap: "wrap",
+                            }}
+                          >
+                            <strong style={{ fontSize: "13px", color: "#0f172a" }}>
+                              {appt.date} &middot; {appt.startTime}&ndash;{appt.endTime}
+                            </strong>
+                            <span
+                              style={{
+                                fontSize: "11px",
+                                fontWeight: 600,
+                                padding: "2px 8px",
+                                borderRadius: "999px",
+                                backgroundColor: isConfirmed ? "#f0fdf4" : "#fef2f2",
+                                color: isConfirmed ? "#15803d" : "#b91c1c",
+                                border: isConfirmed
+                                  ? "1px solid #bbf7d0"
+                                  : "1px solid #fecaca",
+                              }}
+                            >
+                              {isConfirmed ? "Confirmada" : "Cancelada"}
+                            </span>
+                          </div>
+                          <div style={{ fontSize: "13px", color: "#0f172a", marginTop: "4px" }}>
+                            {appt.customerName} &mdash;{" "}
+                            <span style={{ color: "#475569" }}>{appt.serviceName}</span>
+                          </div>
+                          <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>
+                            Tel: {appt.customerPhone || "—"}
+                            {appt.customerEmail ? ` · Email: ${appt.customerEmail}` : ""}
+                          </div>
+                          <div
+                            style={{
+                              marginTop: "6px",
+                              padding: "6px 8px",
+                              borderRadius: "8px",
+                              fontSize: "12px",
+                              color: trimmedNotes ? "#334155" : "#94a3b8",
+                              backgroundColor: trimmedNotes ? "#f8fafc" : "transparent",
+                              border: trimmedNotes
+                                ? "1px solid #cbd5e1"
+                                : "1px dashed #e2e8f0",
+                              whiteSpace: "pre-wrap",
+                              overflowWrap: "anywhere",
+                            }}
+                          >
+                            {trimmedNotes ? `Notas: ${trimmedNotes}` : "Sin notas internas"}
+                          </div>
+                        </div>
+
+                        <div
+                          style={{
+                            display: "flex",
+                            gap: "6px",
+                            flexWrap: "wrap",
+                            justifyContent: "flex-end",
+                            flexShrink: 0,
+                          }}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditModal(appt)}
+                            disabled={cancellingId === appt.id || anonymizingId === appt.id}
+                            style={{
+                              fontSize: "12px",
+                              padding: "6px 10px",
+                              borderRadius: "8px",
+                              border: "1px solid #bfdbfe",
+                              backgroundColor: "#eff6ff",
+                              color: "#1d4ed8",
+                              fontWeight: 600,
+                              cursor: "pointer",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {trimmedNotes ? "Editar" : "Editar / Nota"}
+                          </button>
+                          {isConfirmed && (
+                            <button
+                              type="button"
+                              onClick={() => void handleCancelAppointment(appt.id)}
+                              disabled={cancellingId === appt.id || anonymizingId === appt.id}
+                              style={{
+                                fontSize: "12px",
+                                padding: "6px 10px",
+                                borderRadius: "8px",
+                                border: "1px solid #fecaca",
+                                backgroundColor: "#fef2f2",
+                                color: "#b91c1c",
+                                cursor: cancellingId === appt.id ? "wait" : "pointer",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              {cancellingId === appt.id ? "..." : "Cancelar"}
+                            </button>
+                          )}
+                          {canAnonymize && (
+                            <button
+                              type="button"
+                              onClick={() => void handleAnonymizeAppointment(appt)}
+                              disabled={cancellingId === appt.id || anonymizingId === appt.id}
+                              style={{
+                                fontSize: "12px",
+                                padding: "6px 10px",
+                                borderRadius: "8px",
+                                border: "1px solid #cbd5e1",
+                                backgroundColor: "#f8fafc",
+                                color: "#334155",
+                                cursor: anonymizingId === appt.id ? "wait" : "pointer",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              {anonymizingId === appt.id ? "..." : "Anonimizar"}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <footer
+                  style={{
+                    padding: "10px 16px",
+                    borderTop: "1px solid #e2e8f0",
+                    backgroundColor: "#f8fafc",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    flexWrap: "wrap",
+                    gap: "8px",
+                    fontSize: "12px",
+                    color: "#475569",
+                  }}
+                >
+                  <span>
+                    {historyTotal > 0
+                      ? `Mostrando ${historyRangeStart}–${historyRangeEnd} de ${historyTotal}`
+                      : "Sin resultados"}
+                  </span>
+                  <div style={{ display: "flex", gap: "6px" }}>
+                    <button
+                      type="button"
+                      disabled={historyOffset === 0 || historyLoading}
+                      onClick={() =>
+                        setHistoryOffset((prev) => Math.max(0, prev - HISTORY_PAGE_SIZE))
+                      }
+                      style={{
+                        fontSize: "12px",
+                        padding: "5px 10px",
+                        borderRadius: "7px",
+                        border: "1px solid #cbd5e1",
+                        backgroundColor:
+                          historyOffset === 0 ? "#f1f5f9" : "#ffffff",
+                        color: historyOffset === 0 ? "#94a3b8" : "#0f172a",
+                        cursor:
+                          historyOffset === 0 || historyLoading
+                            ? "not-allowed"
+                            : "pointer",
+                      }}
+                    >
+                      &larr; Anterior
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!historyHasMore || historyLoading}
+                      onClick={() =>
+                        setHistoryOffset((prev) => prev + HISTORY_PAGE_SIZE)
+                      }
+                      style={{
+                        fontSize: "12px",
+                        padding: "5px 10px",
+                        borderRadius: "7px",
+                        border: "1px solid #cbd5e1",
+                        backgroundColor: !historyHasMore ? "#f1f5f9" : "#ffffff",
+                        color: !historyHasMore ? "#94a3b8" : "#0f172a",
+                        cursor:
+                          !historyHasMore || historyLoading
+                            ? "not-allowed"
+                            : "pointer",
+                      }}
+                    >
+                      Siguiente &rarr;
+                    </button>
+                  </div>
+                </footer>
+              </section>
+            )}
+
+            {(activeSection === "servicios" ||
+              activeSection === "horario" ||
+              activeSection === "calendario") && (
+              <div
+                style={{
+                  backgroundColor: activeSection === "calendario" ? "transparent" : "#ffffff",
+                  border: activeSection === "calendario" ? "none" : "1px solid #e2e8f0",
+                  borderRadius: "14px",
+                  padding: activeSection === "calendario" ? "0" : "16px",
+                  boxShadow:
+                    activeSection === "calendario"
+                      ? "none"
+                      : "0 1px 3px rgba(15, 23, 42, 0.06)",
+                }}
+              >
+                <AdminCatalogConfig
+                  businessId={businessId}
+                  refreshKey={catalogRefreshKey}
+                  mode={
+                    activeSection === "servicios"
+                      ? "services"
+                      : activeSection === "calendario"
+                        ? "calendar"
+                        : "schedule"
+                  }
+                  onOpenCalendarPage={() => navigateSection("calendario")}
+                  onCloseCalendarPage={() => navigateSection("horario")}
+                  onCatalogChanged={() => {
+                    setCatalogRefreshKey((k) => k + 1);
+                    void loadAppointments(businessId);
+                  }}
+                  onUnauthorized={handleUnauthorized}
+                />
+
+                {activeSection === "horario" && (
+                  <details style={{ marginTop: "14px", paddingTop: "10px", borderTop: "1px solid #e2e8f0" }}>
+                    <summary
+                      style={{
+                        fontSize: "11px",
+                        fontWeight: 600,
+                        color: "#64748b",
+                        cursor: "pointer",
+                      }}
+                    >
+                      Opciones t&eacute;cnicas (Business ID)
+                    </summary>
+                    <div style={{ marginTop: "8px" }}>
+                      <label
+                        htmlFor="businessId"
+                        style={{
+                          display: "block",
+                          fontSize: "11px",
+                          fontWeight: 600,
+                          color: "#475569",
+                          marginBottom: "4px",
+                        }}
+                      >
+                        Business ID (UUID de Supabase)
+                      </label>
+                      <input
+                        id="businessId"
+                        type="text"
+                        value={businessId}
+                        onChange={(e) => handleBusinessIdChange(e.target.value)}
+                        style={{
+                          width: "100%",
+                          boxSizing: "border-box",
+                          fontSize: "13px",
+                          padding: "7px 10px",
+                          border: "1px solid #cbd5e1",
+                          borderRadius: "8px",
+                          fontFamily: "monospace",
+                        }}
+                      />
+                    </div>
+                  </details>
+                )}
+              </div>
+            )}
+
+            {activeSection === "conocimiento" && (
+              <section
+                style={{
+                  backgroundColor: "#ffffff",
+                  border: "1px solid #e2e8f0",
+                  borderRadius: "14px",
+                  boxShadow: "0 1px 3px rgba(15, 23, 42, 0.06)",
+                  display: "flex",
+                  flexDirection: "column",
+                  minHeight: "62vh",
+                  maxHeight: "78vh",
+                  overflow: "hidden",
+                }}
+              >
             <header
               style={{
                 padding: "14px 16px",
@@ -2025,7 +2913,7 @@ export default function AdminPage() {
               <AdminSyncedKnowledge
                 businessId={businessId}
                 refreshKey={catalogRefreshKey}
-                onOpenConfig={() => setShowConfig(true)}
+                onOpenConfig={() => navigateSection("servicios")}
                 onUnauthorized={handleUnauthorized}
               />
 
@@ -2263,6 +3151,8 @@ export default function AdminPage() {
               })}
             </div>
           </section>
+            )}
+          </div>
         </div>
       </div>
 

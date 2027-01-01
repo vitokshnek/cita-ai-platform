@@ -460,6 +460,9 @@ type CatalogConfigProps = {
   refreshKey: number;
   onCatalogChanged: () => void;
   onUnauthorized: () => void;
+  mode?: "all" | "services" | "schedule" | "calendar";
+  onOpenCalendarPage?: () => void;
+  onCloseCalendarPage?: () => void;
 };
 
 type ServiceDraft = {
@@ -483,6 +486,9 @@ export function AdminCatalogConfig({
   refreshKey,
   onCatalogChanged,
   onUnauthorized,
+  mode = "all",
+  onOpenCalendarPage,
+  onCloseCalendarPage,
 }: CatalogConfigProps) {
   const [services, setServices] = useState<CatalogServiceItem[]>([]);
   const [workingHours, setWorkingHours] =
@@ -931,15 +937,22 @@ export function AdminCatalogConfig({
 
   return (
     <div
-      style={{
-        marginTop: "14px",
-        paddingTop: "14px",
-        borderTop: "1px solid #e2e8f0",
-        display: "grid",
-        gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))",
-        gap: "16px",
-      }}
+      style={
+        mode === "all"
+          ? {
+              marginTop: "14px",
+              paddingTop: "14px",
+              borderTop: "1px solid #e2e8f0",
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))",
+              gap: "16px",
+            }
+          : mode === "calendar"
+            ? { display: "block" }
+            : { display: "grid", gridTemplateColumns: "1fr", gap: "16px" }
+      }
     >
+      {(mode === "all" || mode === "services") && (
       <div
         style={{
           border: "1px solid #e2e8f0",
@@ -1365,7 +1378,9 @@ export function AdminCatalogConfig({
           })}
         </div>
       </div>
+      )}
 
+      {(mode === "all" || mode === "schedule") && (
       <form
         onSubmit={handleSaveWorkingHours}
         style={{
@@ -1398,7 +1413,13 @@ export function AdminCatalogConfig({
           <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
             <button
               type="button"
-              onClick={() => setShowCalendar(true)}
+              onClick={() => {
+                if (onOpenCalendarPage) {
+                  onOpenCalendarPage();
+                } else {
+                  setShowCalendar(true);
+                }
+              }}
               style={{
                 fontSize: "12px",
                 fontWeight: 600,
@@ -1410,9 +1431,13 @@ export function AdminCatalogConfig({
                 cursor: "pointer",
               }}
             >
-              {calendarCount > 0
-                ? `Calendario (${calendarCount})`
-                : "Calendario"}
+              {onOpenCalendarPage
+                ? calendarCount > 0
+                  ? `Abrir calendario (${calendarCount})`
+                  : "Abrir calendario"
+                : calendarCount > 0
+                  ? `Calendario (${calendarCount})`
+                  : "Calendario"}
             </button>
             <button
               type="submit"
@@ -1543,18 +1568,37 @@ export function AdminCatalogConfig({
           })}
         </div>
       </form>
-      <AdminCalendarModal
-        businessId={businessId}
-        timeZone={timeZone}
-        workingHours={workingHours}
-        open={showCalendar}
-        onClose={() => setShowCalendar(false)}
-        onSaved={() => {
-          void loadAll();
-          onCatalogChanged();
-        }}
-        onUnauthorized={onUnauthorized}
-      />
+      )}
+      {mode === "calendar" ? (
+        <AdminCalendarModal
+          businessId={businessId}
+          timeZone={timeZone}
+          workingHours={workingHours}
+          variant="page"
+          open={true}
+          onClose={() => onCloseCalendarPage?.()}
+          onSaved={() => {
+            void loadAll();
+            onCatalogChanged();
+          }}
+          onUnauthorized={onUnauthorized}
+        />
+      ) : (
+        !onOpenCalendarPage && (
+          <AdminCalendarModal
+            businessId={businessId}
+            timeZone={timeZone}
+            workingHours={workingHours}
+            open={showCalendar}
+            onClose={() => setShowCalendar(false)}
+            onSaved={() => {
+              void loadAll();
+              onCatalogChanged();
+            }}
+            onUnauthorized={onUnauthorized}
+          />
+        )
+      )}
     </div>
   );
 }

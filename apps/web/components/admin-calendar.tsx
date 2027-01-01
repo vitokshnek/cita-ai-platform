@@ -64,6 +64,7 @@ type AdminCalendarModalProps = {
   onClose: () => void;
   onSaved: () => void;
   onUnauthorized: () => void;
+  variant?: "modal" | "page";
 };
 
 const MONTH_NAMES_ES = [
@@ -179,7 +180,9 @@ export function AdminCalendarModal({
   onClose,
   onSaved,
   onUnauthorized,
+  variant = "modal",
 }: AdminCalendarModalProps) {
+  const isPage = variant === "page";
   const todayIso = useMemo(() => todayInTimeZone(timeZone), [timeZone]);
   const [baseYm, setBaseYm] = useState(() => ymFromIso(todayIso));
   const [loading, setLoading] = useState(false);
@@ -958,31 +961,49 @@ export function AdminCalendarModal({
 
   return (
     <div
-      onClick={handleAttemptClose}
-      style={{
-        position: "fixed",
-        inset: 0,
-        zIndex: 60,
-        backgroundColor: "rgba(15, 23, 42, 0.58)",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        padding: "16px",
-      }}
+      onClick={isPage ? undefined : handleAttemptClose}
+      style={
+        isPage
+          ? { width: "100%" }
+          : {
+              position: "fixed",
+              inset: 0,
+              zIndex: 60,
+              backgroundColor: "rgba(15, 23, 42, 0.58)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              padding: "16px",
+            }
+      }
     >
       <div
-        onClick={(e) => e.stopPropagation()}
-        style={{
-          width: "min(1320px, 100%)",
-          maxHeight: "92vh",
-          backgroundColor: "#ffffff",
-          borderRadius: "16px",
-          border: "1px solid #cbd5e1",
-          boxShadow: "0 24px 60px rgba(15, 23, 42, 0.28)",
-          display: "flex",
-          flexDirection: "column",
-          overflow: "hidden",
-        }}
+        onClick={isPage ? undefined : (e) => e.stopPropagation()}
+        style={
+          isPage
+            ? {
+                width: "100%",
+                minHeight: "calc(100vh - 180px)",
+                backgroundColor: "#ffffff",
+                borderRadius: "14px",
+                border: "1px solid #e2e8f0",
+                boxShadow: "0 1px 3px rgba(15, 23, 42, 0.06)",
+                display: "flex",
+                flexDirection: "column",
+                overflow: "hidden",
+              }
+            : {
+                width: "min(1320px, 100%)",
+                maxHeight: "92vh",
+                backgroundColor: "#ffffff",
+                borderRadius: "16px",
+                border: "1px solid #cbd5e1",
+                boxShadow: "0 24px 60px rgba(15, 23, 42, 0.28)",
+                display: "flex",
+                flexDirection: "column",
+                overflow: "hidden",
+              }
+        }
       >
         <header
           style={{
@@ -997,6 +1018,25 @@ export function AdminCalendarModal({
           }}
         >
           <div>
+            {isPage && (
+              <button
+                type="button"
+                onClick={handleAttemptClose}
+                style={{
+                  fontSize: "12px",
+                  fontWeight: 600,
+                  padding: "4px 10px",
+                  marginBottom: "6px",
+                  borderRadius: "7px",
+                  border: "1px solid #cbd5e1",
+                  backgroundColor: "#ffffff",
+                  color: "#0f172a",
+                  cursor: "pointer",
+                }}
+              >
+                &larr; Volver a Horario semanal
+              </button>
+            )}
             <div style={{ fontSize: "16px", fontWeight: 700, color: "#0f172a" }}>
               Calendario anual ({timeZone})
             </div>

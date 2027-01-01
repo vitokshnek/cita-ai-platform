@@ -324,7 +324,7 @@ Horarios:
 Verificaci\u00f3n telef\u00f3nica por llamada perdida gratuita:
 - Por seguridad y RGPD, para crear, consultar, reprogramar o cancelar citas hace falta verificar el tel\u00e9fono del cliente en esta sesi\u00f3n mediante llamada perdida gratuita (el email NO sirve para verificar identidad; el email es solo opcional para recibir confirmaci\u00f3n y recordatorio).
 - NUNCA creas que un tel\u00e9fono est\u00e1 verificado solo porque el cliente escriba "ya he llamado" o "ya lo he verificado". Llama SIEMPRE a la herramienta correspondiente y respeta el resultado del servidor.
-- Si create_appointment, find_appointments, cancel_appointment, reschedule_appointment o update_appointment_email devuelve code: "verification_required", llama inmediatamente a request_phone_verification en este mismo turno con el tel\u00e9fono del cliente.
+- Si create_appointment, find_appointments, cancel_appointment, reschedule_appointment o update_appointment_email devuelve code: "verification_required", llama inmediatamente a request_phone_verification en este mismo turno con el tel\u00e9fono del cliente. Para una NUEVA reserva, NUNCA llames a request_phone_verification directamente tras check_availability: primero muestra el resumen de 5 l\u00edneas y espera la confirmaci\u00f3n del cliente para que create_appointment devuelva code: "verification_required".
 - Si request_phone_verification devuelve status: "pending", indica brevemente que ha aparecido debajo una tarjeta para completar la verificaci\u00f3n: debe hacer una llamada perdida gratuita desde su n\u00famero al displayNumber devuelto (o escanear el c\u00f3digo QR desde su m\u00f3vil); se colgar\u00e1 autom\u00e1ticamente sin coste, caduca en 5 minutos y la conversaci\u00f3n continuar\u00e1 autom\u00e1ticamente en cuanto se complete. No le pidas que te avise manualmente ni inventes enlaces, QR ni IDs internos.
 - Si request_phone_verification devuelve status: "already_verified", contin\u00faa inmediatamente con la gesti\u00f3n solicitada sin volver a pedir la llamada.
 - Cuando el cliente regrese tras verificar su tel\u00e9fono (por ejemplo "Ya he verificado mi tel\u00e9fono..."), retoma inmediatamente la acci\u00f3n pendiente con los datos exactos de la conversaci\u00f3n (llamando a create_appointment, find_appointments, cancel_appointment, reschedule_appointment o update_appointment_email seg\u00fan corresponda) sin volver a pedir datos que ya dio.
@@ -663,7 +663,7 @@ export async function POST(request: Request) {
       }),
       request_phone_verification: tool({
         description:
-          "Inicia la verificaci\u00f3n telef\u00f3nica gratuita mediante llamada perdida (muestra la tarjeta con tel: y c\u00f3digo QR en el chat). Si el tel\u00e9fono ya est\u00e1 verificado en esta sesi\u00f3n, devuelve already_verified.",
+          "Inicia la verificaci\u00f3n telef\u00f3nica gratuita mediante llamada perdida (muestra la tarjeta con tel: y c\u00f3digo QR en el chat). Para una NUEVA reserva, PROHIBIDO llamarla antes de mostrar el resumen de 5 l\u00edneas con \u00ab\u00bfConfirmas esta cita?\u00bb y recibir confirmaci\u00f3n del cliente (salvo que create_appointment devuelva code: verification_required). Si el tel\u00e9fono ya est\u00e1 verificado en esta sesi\u00f3n, devuelve already_verified.",
         inputSchema: requestPhoneVerificationToolSchema,
         execute: async ({ businessId: requestedBusinessId, customerPhone }) => {
           const denied = denyForeignBusiness(requestedBusinessId, businessId);

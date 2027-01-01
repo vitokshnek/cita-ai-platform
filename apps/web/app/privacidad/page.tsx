@@ -113,7 +113,15 @@ export default async function PrivacyPage() {
             relacionada con tu visita. Para verificar tu identidad al gestionar citas
             se emplea una llamada perdida gratuita y, para prevenir abuso, la
             direcci&oacute;n IP se transforma mediante una huella criptogr&aacute;fica
-            (hash SHA-256) temporal sin almacenarse en claro.
+            (hash SHA-256) temporal sin almacenarse en claro. El campo interno de{" "}
+            <strong>notas</strong> de cada cita se conserva junto con el historial de
+            visitas para anotaciones administrativas y, si el negocio lo decide,
+            referencias internas de su propio sistema de gesti&oacute;n; la
+            decisi&oacute;n sobre qu&eacute; informaci&oacute;n anotar y conservar en
+            dicho campo corresponde al negocio responsable del tratamiento, sin
+            perjuicio de las obligaciones aplicables conforme al RGPD y la LOPDGDD
+            (no se recomienda introducir diagn&oacute;sticos ni datos cl&iacute;nicos
+            sensibles).
           </p>
         </section>
 
